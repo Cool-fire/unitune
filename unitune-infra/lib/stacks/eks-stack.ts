@@ -13,9 +13,9 @@ import {
   NodegroupAmiType,
   TaintEffect,
 } from 'aws-cdk-lib/aws-eks';
-import { KubectlV31Layer } from '@aws-cdk/lambda-layer-kubectl-v31';
+import { KubectlV36Layer } from '@aws-cdk/lambda-layer-kubectl-v36';
 import { InstanceType, IVpc, SubnetType } from 'aws-cdk-lib/aws-ec2';
-import { Construct } from 'constructs/lib/construct';
+import { Construct } from 'constructs';
 import {
   ArnPrincipal,
   Effect,
@@ -69,8 +69,8 @@ export class EksStack extends cdk.Stack {
 
     const cluster = new Cluster(this, this.clusterName, {
       clusterName: this.clusterName,
-      version: KubernetesVersion.V1_31,
-      kubectlLayer: new KubectlV31Layer(this, `${this.clusterName}-kubectl-layer`),
+      version: KubernetesVersion.V1_36,
+      kubectlLayer: new KubectlV36Layer(this, `${this.clusterName}-kubectl-layer`),
       vpc: props.vpc,
       vpcSubnets: [
         {

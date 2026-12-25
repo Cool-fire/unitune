@@ -4,7 +4,7 @@ import { Code, Function, Runtime } from 'aws-cdk-lib/aws-lambda';
 import { Effect, PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { CustomResource, Duration } from 'aws-cdk-lib';
 import { Provider } from 'aws-cdk-lib/custom-resources';
-import { Construct } from 'constructs/lib/construct';
+import { Construct } from 'constructs';
 import * as path from 'path';
 
 export interface KarpenterCleanupProps {

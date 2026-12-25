@@ -77,7 +77,7 @@ func (o *ConfigureOptions) Run(c *cobra.Command, args []string) error {
 	// Step 4: Deploy infrastructure
 	if o.dryRun {
 		fmt.Println("\n📋 Step 4/4: Showing infrastructure diff (dry-run)...")
-		if err := infra.RunCDK(infraDir, "diff", "--all"); err != nil {
+		if err := infra.RunCDK(infraDir, "diff"); err != nil {
 			return fmt.Errorf("cdk diff failed: %w", err)
 		}
 		fmt.Println("\n✅ Dry-run complete. Run without --dry-run to deploy.")
@@ -149,7 +149,7 @@ The infrastructure is cached in ~/.unitune/infra/ for faster subsequent runs.
 
 Prerequisites:
   - AWS credentials configured (aws configure)
-  - Node.js 18+ installed`,
+  - Node.js 20+ installed`,
 		RunE: func(c *cobra.Command, args []string) error {
 			return o.Run(c, args)
 		},

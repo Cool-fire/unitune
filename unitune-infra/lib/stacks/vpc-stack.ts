@@ -1,4 +1,4 @@
-import { Construct } from 'constructs/lib/construct';
+import { Construct } from 'constructs';
 import * as cdk from 'aws-cdk-lib';
 import { FlowLogDestination, FlowLogTrafficType, GatewayVpcEndpointAwsService, Vpc } from 'aws-cdk-lib/aws-ec2';
 

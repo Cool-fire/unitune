@@ -34,11 +34,11 @@ spec:
   disruption:
     consolidateAfter: 60s
     consolidationPolicy: WhenEmpty
-    expireAfter: Never
   limits:
     cpu: '200'
   template:
     spec:
+      expireAfter: Never
       terminationGracePeriod: 5m
       requirements:
         - key: karpenter.k8s.aws/instance-family

@@ -5,10 +5,10 @@ import { SqsQueue } from 'aws-cdk-lib/aws-events-targets';
 import { ManagedPolicy, Policy, PolicyStatement, Role, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
 import { Asset } from 'aws-cdk-lib/aws-s3-assets';
 import { Queue, QueuePolicy } from 'aws-cdk-lib/aws-sqs';
-import { Construct } from 'constructs/lib/construct';
+import { Construct } from 'constructs';
 import path from 'path';
 
-const KARPENTER_VERISON = '1.6.3';
+const KARPENTER_VERISON = '1.14.5';
 
 export interface KarpenterProps {
   readonly clusterName: string;
@@ -237,6 +237,7 @@ export class Karpenter extends Construct {
         'ec2:DescribeAvailabilityZones',
         'ec2:DescribeImages',
         'ec2:DescribeInstances',
+        'ec2:DescribeInstanceStatus',
         'ec2:DescribeInstanceTypeOfferings',
         'ec2:DescribeInstanceTypes',
         'ec2:DescribeLaunchTemplates',
@@ -325,7 +326,7 @@ export class Karpenter extends Construct {
     const allowInstanceProfileReadActions = new PolicyStatement({
       sid: 'AllowInstanceProfileReadActions',
       resources: ['*'],
-      actions: ['iam:GetInstanceProfile'],
+      actions: ['iam:GetInstanceProfile', 'iam:ListInstanceProfiles'],
     });
 
     const allowAPIServerEndpointDiscovery = new PolicyStatement({
@@ -355,7 +356,7 @@ export class Karpenter extends Construct {
       const allowSQSReadActions = new PolicyStatement({
         sid: 'AllowSQSReadActions',
         resources: [this.interruptionQueue.queueArn],
-        actions: ['sqs:ReceiveMessage', 'sqs:DeleteMessage', 'sqs:GetQueueAttributes'],
+        actions: ['sqs:ReceiveMessage', 'sqs:DeleteMessage', 'sqs:GetQueueUrl'],
       });
 
       controllerPolicies.push(allowSQSReadActions);

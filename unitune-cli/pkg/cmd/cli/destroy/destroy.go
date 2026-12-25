@@ -76,7 +76,7 @@ func (o *DestroyOptions) Run(c *cobra.Command, args []string) error {
 	// Step 3: Destroy infrastructure
 	if o.dryRun {
 		fmt.Println("\n📋 Step 3/3: Showing infrastructure to be destroyed (dry-run)...")
-		if err := infra.RunCDK(infraDir, "diff", "--all"); err != nil {
+		if err := infra.RunCDK(infraDir, "diff"); err != nil {
 			return fmt.Errorf("cdk diff failed: %w", err)
 		}
 		fmt.Println("\n✅ Dry-run complete. Run without --dry-run to destroy.")
