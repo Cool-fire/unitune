@@ -14,7 +14,13 @@ spec:
     - tags:
         karpenter.sh/discovery: {{ .Values.clusterName }}
   blockDeviceMappings:
+    # Bottlerocket keeps the OS on xvda, and images and pod storage on xvdb
     - deviceName: /dev/xvda
+      ebs:
+        volumeType: gp3
+        volumeSize: 6Gi
+        deleteOnTermination: true
+    - deviceName: /dev/xvdb
       ebs:
         volumeType: gp3
         volumeSize: 200Gi
@@ -55,7 +61,6 @@ spec:
               'g6e',
               't3',
               'm4',
-              'm5',
               'p2',
               'p3',
               'p3dn',

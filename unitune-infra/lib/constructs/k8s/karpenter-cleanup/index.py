@@ -1,5 +1,4 @@
 import boto3
-import json
 import os
 import logging
 import time
@@ -11,7 +10,7 @@ logger.setLevel(logging.INFO)
 def wait_for_karpenter_nodes_terminated(cluster_name, region, timeout=300):
     """
     Wait for all Karpenter-managed EC2 instances to terminate.
-    Karpenter tags instances with karpenter.sh/nodepool.
+    Karpenter tags instances with karpenter.sh/nodepool and kubernetes.io/cluster/<cluster_name>.
     """
     ec2 = boto3.client('ec2', region_name=region)
     start_time = time.time()
@@ -21,7 +20,7 @@ def wait_for_karpenter_nodes_terminated(cluster_name, region, timeout=300):
         response = ec2.describe_instances(
             Filters=[
                 {'Name': 'tag:karpenter.sh/nodepool', 'Values': ['*']},
-                {'Name': 'tag:karpenter.sh/discovery', 'Values': [cluster_name]},
+                {'Name': f'tag:kubernetes.io/cluster/{cluster_name}', 'Values': ['owned']},
                 {'Name': 'instance-state-name', 'Values': ['pending', 'running', 'stopping', 'shutting-down']}
             ]
         )
@@ -119,6 +118,7 @@ def handler(event, context):
     4. Deletes the instance profiles
     
     This allows CloudFormation to delete the KarpenterNodeRole IAM role.
+    The CDK provider framework sends the response to CloudFormation.
     """
     request_type = event['RequestType']
     cluster_name = event['ResourceProperties']['ClusterName']
@@ -131,7 +131,7 @@ def handler(event, context):
     
     # Only run cleanup on delete
     if request_type != 'Delete':
-        return send_response(event, context, 'SUCCESS', {'Message': 'No cleanup needed'})
+        return {}
     
     try:
         # Step 1: Terminate any running Karpenter-managed EC2 instances and wait
@@ -143,34 +143,9 @@ def handler(event, context):
         cleanup_instance_profiles(cluster_name, region, max_retries=5)
         
         logger.info("Cleanup completed successfully")
-        return send_response(event, context, 'SUCCESS', {'Message': 'Karpenter resources cleaned up successfully'})
         
     except Exception as e:
+        # Don't re-raise, so stack deletion can continue
         logger.error(f"Unexpected error: {str(e)}")
-        # Still return success to allow stack deletion to continue
-        return send_response(event, context, 'SUCCESS', {'Message': f'Cleanup attempted with errors: {str(e)}'})
-
-
-def send_response(event, context, status, data):
-    """Send response to CloudFormation"""
-    import urllib3
     
-    response_body = json.dumps({
-        'Status': status,
-        'Reason': f'See CloudWatch Logs: {context.log_group_name}',
-        'PhysicalResourceId': event.get('PhysicalResourceId', context.log_stream_name),
-        'StackId': event['StackId'],
-        'RequestId': event['RequestId'],
-        'LogicalResourceId': event['LogicalResourceId'],
-        'Data': data
-    })
-    
-    http = urllib3.PoolManager()
-    http.request(
-        'PUT',
-        event['ResponseURL'],
-        body=response_body,
-        headers={'Content-Type': 'application/json'}
-    )
-    
-    return {'Status': status}
+    return {}

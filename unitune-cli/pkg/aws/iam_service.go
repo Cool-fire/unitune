@@ -9,8 +9,10 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
+	"github.com/aws/aws-sdk-go-v2/service/iam/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 )
 
@@ -70,30 +72,44 @@ func HasSimulatePrincipalPolicyPermission(cfg aws.Config, sourceArn string) (boo
 	return err == nil, err
 }
 
-func CheckRequiredPermissions(cfg aws.Config) error {
+func CheckRequiredPermissions(cfg aws.Config, sourceArn string) error {
 	var permConfig PermissionsConfig
 	if err := json.Unmarshal(permissionsJSON, &permConfig); err != nil {
 		return fmt.Errorf("failed to parse permissions.json: %v", err)
 	}
 
-	sourceArn, err := GetPolicySourceArn(cfg)
+	caller, err := arn.Parse(sourceArn)
 	if err != nil {
-		return fmt.Errorf("failed to get policy source ARN: %v", err)
+		return fmt.Errorf("failed to parse caller ARN: %w", err)
 	}
 
 	iamClient := iam.NewFromConfig(cfg)
 
+	var denied []string
 	for _, perm := range permConfig.Statement {
-		_, err := iamClient.SimulatePrincipalPolicy(context.TODO(), &iam.SimulatePrincipalPolicyInput{
+		// Use the caller's account, so policies scoped to it still match
+		resource := strings.Replace(perm.Resource, "::*:", "::"+caller.AccountID+":", 1)
+		pages := iam.NewSimulatePrincipalPolicyPaginator(iamClient, &iam.SimulatePrincipalPolicyInput{
 			PolicySourceArn: &sourceArn,
 			ActionNames:     perm.Action,
-			ResourceArns:    []string{perm.Resource},
+			ResourceArns:    []string{resource},
 		})
-		if err != nil {
-			return fmt.Errorf("missing permissions %v on %s: %v", perm.Action, perm.Resource, err)
+		for pages.HasMorePages() {
+			page, err := pages.NextPage(context.TODO())
+			if err != nil {
+				return fmt.Errorf("failed to check permissions %v on %s: %w", perm.Action, resource, err)
+			}
+			for _, result := range page.EvaluationResults {
+				if result.EvalDecision != types.PolicyEvaluationDecisionTypeAllowed {
+					denied = append(denied, aws.ToString(result.EvalActionName))
+				}
+			}
 		}
 	}
 
+	if len(denied) > 0 {
+		return fmt.Errorf("missing permissions: %s", strings.Join(denied, ", "))
+	}
 	return nil
 }
 

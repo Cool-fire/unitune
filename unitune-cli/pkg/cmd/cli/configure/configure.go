@@ -124,7 +124,7 @@ func validatePermissions() error {
 		return fmt.Errorf("missing iam:SimulatePrincipalPolicy permission")
 	}
 
-	if err := aws.CheckRequiredPermissions(cfg); err != nil {
+	if err := aws.CheckRequiredPermissions(cfg, sourceArn); err != nil {
 		return fmt.Errorf("permission validation failed: %v", err)
 	}
 

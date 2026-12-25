@@ -274,14 +274,8 @@ export class EksStack extends cdk.Stack {
     // Grant minimal S3 read access to contexts/*
     contextBucket.grantRead(builderServiceAccount, 'contexts/*');
 
-    // Grant ECR push/pull and auth token
+    // Grant ECR push/pull (includes the auth token)
     repository.grantPullPush(builderServiceAccount);
-    builderServiceAccount.addToPrincipalPolicy(
-      new PolicyStatement({
-        actions: ['ecr:GetAuthorizationToken'],
-        resources: ['*'],
-      }),
-    );
 
     new cdk.CfnOutput(this, 'UnituneBuildContextBucketName', {
       value: contextBucket.bucketName,

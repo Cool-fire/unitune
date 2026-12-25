@@ -55,7 +55,7 @@ clean:
 	@echo "🧹 Cleaned"
 
 # Run tests
-test:
+test: prepare-embed
 	@cd unitune-cli && go test ./...
 
 # Install locally

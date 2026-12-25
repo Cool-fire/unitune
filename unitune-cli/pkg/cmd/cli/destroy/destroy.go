@@ -27,7 +27,8 @@ func (o *DestroyOptions) Run(c *cobra.Command, args []string) error {
 	if !o.skipConfirm {
 		fmt.Println("\n⚠️  WARNING: This will destroy ALL unitune infrastructure!")
 		fmt.Println("   This includes: VPC, EKS cluster, Karpenter, and all associated resources.")
-		fmt.Println("   This action cannot be undone.\n")
+		fmt.Println("   This action cannot be undone.")
+		fmt.Println()
 
 		var confirm bool
 		huh.NewConfirm().
