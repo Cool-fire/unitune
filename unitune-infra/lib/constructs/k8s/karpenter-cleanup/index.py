@@ -107,6 +107,44 @@ def cleanup_instance_profiles(cluster_name, region, max_retries=5):
         logger.warning(f"Error listing instance profiles: {str(e)}")
 
 
+def cleanup_network_interfaces(cluster_name, region, timeout=90):
+    """
+    Delete network interfaces that the VPC CNI created and terminated nodes left behind.
+    They block deletion of the subnets and of the cluster security group.
+    """
+    ec2 = boto3.client('ec2', region_name=region)
+    deadline = time.time() + timeout
+
+    while True:
+        interfaces = ec2.describe_network_interfaces(
+            Filters=[
+                {'Name': 'tag:cluster.k8s.amazonaws.com/name', 'Values': [cluster_name]},
+                {'Name': 'tag:eks:eni:owner', 'Values': ['amazon-vpc-cni']},
+            ]
+        )['NetworkInterfaces']
+
+        if not interfaces:
+            logger.info("No leftover network interfaces")
+            return True
+
+        if time.time() >= deadline:
+            logger.warning(f"Network interfaces still present: {[i['NetworkInterfaceId'] for i in interfaces]}")
+            return False
+
+        for interface in interfaces:
+            # One that is still detaching becomes available on a later pass
+            if interface['Status'] != 'available':
+                continue
+            interface_id = interface['NetworkInterfaceId']
+            try:
+                ec2.delete_network_interface(NetworkInterfaceId=interface_id)
+                logger.info(f"Deleted network interface: {interface_id}")
+            except Exception as e:
+                logger.warning(f"Error deleting network interface {interface_id}: {str(e)}")
+
+        time.sleep(5)
+
+
 def handler(event, context):
     """
     Custom resource handler to cleanup Karpenter resources before stack deletion.
@@ -116,8 +154,9 @@ def handler(event, context):
     2. Waits for instances to terminate
     3. Removes instance profiles from the KarpenterNodeRole
     4. Deletes the instance profiles
+    5. Deletes network interfaces left behind by terminated nodes
     
-    This allows CloudFormation to delete the KarpenterNodeRole IAM role.
+    This allows CloudFormation to delete the KarpenterNodeRole IAM role and the VPC.
     The CDK provider framework sends the response to CloudFormation.
     """
     request_type = event['RequestType']
@@ -141,6 +180,10 @@ def handler(event, context):
         # Step 2: Clean up instance profiles
         logger.info("Step 2: Cleaning up Karpenter instance profiles...")
         cleanup_instance_profiles(cluster_name, region, max_retries=5)
+        
+        # Step 3: Delete network interfaces the nodes left behind
+        logger.info("Step 3: Deleting leftover network interfaces...")
+        cleanup_network_interfaces(cluster_name, region)
         
         logger.info("Cleanup completed successfully")
         

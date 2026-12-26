@@ -21,7 +21,7 @@ export class KarpenterCleanup extends Construct {
     const stack = cdk.Stack.of(this);
     const region = props.region ?? stack.region ?? Aws.REGION;
 
-    // Lambda function to cleanup Karpenter resources (EC2 instances and IAM instance profiles)
+    // Lambda function to cleanup Karpenter resources (EC2 instances, IAM instance profiles and network interfaces)
     const cleanupFunction = new Function(this, 'KarpenterCleanupFunction', {
       runtime: Runtime.PYTHON_3_12,
       handler: 'index.handler',
@@ -40,6 +40,8 @@ export class KarpenterCleanup extends Construct {
         actions: [
           'ec2:DescribeInstances',
           'ec2:TerminateInstances',
+          'ec2:DescribeNetworkInterfaces',
+          'ec2:DeleteNetworkInterface',
           'iam:ListInstanceProfilesForRole',
           'iam:RemoveRoleFromInstanceProfile',
           'iam:DeleteInstanceProfile',

@@ -55,3 +55,34 @@ func TestCheckRequiredPermissions(t *testing.T) {
 		})
 	}
 }
+
+func TestGetPolicySourceArnKeepsRolePath(t *testing.T) {
+	const roleArn = "arn:aws:iam::111111111111:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_Admin_1"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Error(err)
+		}
+		switch r.Form.Get("Action") {
+		case "GetCallerIdentity":
+			fmt.Fprint(w, `<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:sts::111111111111:assumed-role/AWSReservedSSO_Admin_1/me</Arn></GetCallerIdentityResult></GetCallerIdentityResponse>`)
+		case "GetRole":
+			if name := r.Form.Get("RoleName"); name != "AWSReservedSSO_Admin_1" {
+				t.Errorf("looked up role %q", name)
+			}
+			fmt.Fprintf(w, `<GetRoleResponse><GetRoleResult><Role><Arn>%s</Arn></Role></GetRoleResult></GetRoleResponse>`, roleArn)
+		}
+	}))
+	defer server.Close()
+
+	got, err := GetPolicySourceArn(aws.Config{
+		Region:       "us-east-1",
+		BaseEndpoint: aws.String(server.URL),
+		Credentials:  aws.AnonymousCredentials{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != roleArn {
+		t.Errorf("got %q, want %q", got, roleArn)
+	}
+}

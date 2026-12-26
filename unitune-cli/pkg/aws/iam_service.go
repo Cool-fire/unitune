@@ -51,10 +51,12 @@ func GetPolicySourceArn(cfg aws.Config) (string, error) {
 
 	if strings.Contains(callerArn, ":assumed-role/") {
 		parts := strings.Split(callerArn, "/")
-		roleName := parts[1]
-		arnParts := strings.Split(callerArn, ":")
-		accountId := arnParts[4]
-		return fmt.Sprintf("arn:aws:iam::%s:role/%s", accountId, roleName), nil
+		// The caller ARN leaves out the role's path, which SSO roles have
+		role, err := iam.NewFromConfig(cfg).GetRole(context.TODO(), &iam.GetRoleInput{RoleName: &parts[1]})
+		if err != nil {
+			return "", fmt.Errorf("failed to look up role %s: %w", parts[1], err)
+		}
+		return *role.Role.Arn, nil
 	}
 
 	return "", errors.New("Unable to determine the caller ARN")
