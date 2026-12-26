@@ -1,0 +1,49 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  cli:
+    name: CLI and cleanup function
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: unitune-cli/go.mod
+          cache-dependency-path: unitune-cli/go.sum
+      - run: make test
+      - run: go vet ./...
+        working-directory: unitune-cli
+      - run: go test -race ./...
+        working-directory: unitune-cli
+
+  infra:
+    name: Infrastructure
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: unitune-infra
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: unitune-infra/package-lock.json
+      - run: npm ci
+      - name: Type-check and build the CloudFormation templates
+        # Runs the app without the CDK CLI, which would need AWS credentials to look up zones
+        run: npx ts-node bin/unitune-infra.ts
+        env:
+          CDK_DEFAULT_ACCOUNT: "111111111111"
+          CDK_DEFAULT_REGION: us-east-1
+          CDK_OUTDIR: cdk.out
