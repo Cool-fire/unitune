@@ -172,23 +172,12 @@ def handler(event, context):
     if request_type != 'Delete':
         return {}
     
-    try:
-        # Step 1: Terminate any running Karpenter-managed EC2 instances and wait
-        logger.info("Step 1: Terminating and waiting for Karpenter-managed EC2 instances...")
-        wait_for_karpenter_nodes_terminated(cluster_name, region, timeout=300)
-        
-        # Step 2: Clean up instance profiles
-        logger.info("Step 2: Cleaning up Karpenter instance profiles...")
-        cleanup_instance_profiles(cluster_name, region, max_retries=5)
-        
-        # Step 3: Delete network interfaces the nodes left behind
-        logger.info("Step 3: Deleting leftover network interfaces...")
-        cleanup_network_interfaces(cluster_name, region)
-        
-        logger.info("Cleanup completed successfully")
-        
-    except Exception as e:
-        # Don't re-raise, so stack deletion can continue
-        logger.error(f"Unexpected error: {str(e)}")
+    # A failed step must not skip the next ones or stop the stack deletion
+    for step in (wait_for_karpenter_nodes_terminated, cleanup_instance_profiles, cleanup_network_interfaces):
+        logger.info(f"Running {step.__name__}...")
+        try:
+            step(cluster_name, region)
+        except Exception as e:
+            logger.error(f"{step.__name__} failed: {str(e)}")
     
     return {}

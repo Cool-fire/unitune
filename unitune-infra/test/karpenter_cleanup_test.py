@@ -40,8 +40,8 @@ class FakeEc2:
 
 
 class CleanupTest(unittest.TestCase):
-    def run_handler(self, request_type):
-        ec2, iam = FakeEc2(), mock.MagicMock()
+    def run_handler(self, request_type, ec2=None):
+        ec2, iam = ec2 or FakeEc2(), mock.MagicMock()
         clients = {'ec2': ec2, 'iam': iam}
         event = {'RequestType': request_type, 'ResourceProperties': {'ClusterName': 'c', 'Region': 'r'}}
         with (
@@ -55,6 +55,11 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(
             self.run_handler('Delete'), [('terminate', 'i-1'), ('delete', 'eni-1'), ('delete', 'eni-2')]
         )
+
+    def test_a_failed_step_does_not_skip_the_rest(self):
+        ec2 = FakeEc2()
+        ec2.describe_instances = mock.Mock(side_effect=Exception('throttled'))
+        self.assertEqual(self.run_handler('Delete', ec2), [('delete', 'eni-1'), ('delete', 'eni-2')])
 
     def test_create_and_update_delete_nothing(self):
         self.assertEqual(self.run_handler('Create'), [])
