@@ -39,14 +39,35 @@ export class KarpenterCleanup extends Construct {
         effect: Effect.ALLOW,
         actions: [
           'ec2:DescribeInstances',
-          'ec2:TerminateInstances',
           'ec2:DescribeNetworkInterfaces',
-          'ec2:DeleteNetworkInterface',
           'iam:ListInstanceProfilesForRole',
           'iam:RemoveRoleFromInstanceProfile',
           'iam:DeleteInstanceProfile',
         ],
         resources: ['*'],
+      }),
+    );
+
+    // Only this cluster's Karpenter nodes and VPC CNI network interfaces may be deleted
+    cleanupFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ['ec2:TerminateInstances'],
+        resources: ['*'],
+        conditions: { StringEquals: { 'aws:ResourceTag/eks:eks-cluster-name': props.clusterName } },
+      }),
+    );
+    cleanupFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ['ec2:DeleteNetworkInterface'],
+        resources: ['*'],
+        conditions: {
+          StringEquals: {
+            'aws:ResourceTag/cluster.k8s.amazonaws.com/name': props.clusterName,
+            'aws:ResourceTag/eks:eni:owner': 'amazon-vpc-cni',
+          },
+        },
       }),
     );
 
