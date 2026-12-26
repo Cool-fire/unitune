@@ -7,8 +7,9 @@ metadata:
     app: unitune-builder
     build-id: "{{ .BuildID }}"
 spec:
-  ttlSecondsAfterFinished: 300
+  ttlSecondsAfterFinished: 3600 # a client that was offline can still read the result
   backoffLimit: 2
+  activeDeadlineSeconds: {{ .TimeoutSeconds }}
   template:
     metadata:
       labels:

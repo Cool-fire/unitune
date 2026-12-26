@@ -23,7 +23,7 @@ type Permission struct {
 	Sid      string   `json:"Sid"`
 	Effect   string   `json:"Effect"`
 	Action   []string `json:"Action"`
-	Resource string   `json:"Resource"`
+	Resource []string `json:"Resource"`
 }
 
 type PermissionsConfig struct {
@@ -86,20 +86,24 @@ func CheckRequiredPermissions(cfg aws.Config, sourceArn string) error {
 	}
 
 	iamClient := iam.NewFromConfig(cfg)
+	names := strings.NewReplacer("{account}", caller.AccountID, "{region}", cfg.Region)
 
 	var denied []string
 	for _, perm := range permConfig.Statement {
-		// Use the caller's account, so policies scoped to it still match
-		resource := strings.Replace(perm.Resource, "::*:", "::"+caller.AccountID+":", 1)
+		// Ask about the exact resources, so policies scoped to them still match
+		resources := make([]string, len(perm.Resource))
+		for i, resource := range perm.Resource {
+			resources[i] = names.Replace(resource)
+		}
 		pages := iam.NewSimulatePrincipalPolicyPaginator(iamClient, &iam.SimulatePrincipalPolicyInput{
 			PolicySourceArn: &sourceArn,
 			ActionNames:     perm.Action,
-			ResourceArns:    []string{resource},
+			ResourceArns:    resources,
 		})
 		for pages.HasMorePages() {
 			page, err := pages.NextPage(context.TODO())
 			if err != nil {
-				return fmt.Errorf("failed to check permissions %v on %s: %w", perm.Action, resource, err)
+				return fmt.Errorf("failed to check permissions %v on %s: %w", perm.Action, resources, err)
 			}
 			for _, result := range page.EvaluationResults {
 				if result.EvalDecision != types.PolicyEvaluationDecisionTypeAllowed {

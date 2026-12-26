@@ -21,6 +21,7 @@ type BuildKitJobParams struct {
 	ImageName          string // Repository name from config
 	ImageTag           string // Set from context directory name
 	AWSRegion          string // From AWS config
+	TimeoutSeconds     int64  // Kubernetes stops the build after this, even if the CLI is gone
 }
 
 // RenderBuildKitJob renders the BuildKit job template with the given parameters

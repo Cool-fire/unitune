@@ -31,12 +31,15 @@ func (o *DestroyOptions) Run(c *cobra.Command, args []string) error {
 		fmt.Println()
 
 		var confirm bool
-		huh.NewConfirm().
+		err := huh.NewConfirm().
 			Title("Are you sure you want to destroy all infrastructure?").
 			Affirmative("Yes, destroy everything").
 			Negative("No, cancel").
 			Value(&confirm).
 			Run()
+		if err != nil {
+			return fmt.Errorf("could not ask for confirmation (use --yes to skip it): %w", err)
+		}
 
 		if !confirm {
 			fmt.Println("Cancelled.")

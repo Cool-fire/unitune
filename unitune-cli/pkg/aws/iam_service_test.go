@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -16,15 +15,18 @@ func TestCheckRequiredPermissions(t *testing.T) {
 		wantErr string
 	}{
 		"all allowed": {},
-		"one denied":  {denied: "eks:CreateCluster", wantErr: "missing permissions: eks:CreateCluster"},
+		"one denied":  {denied: "eks:DescribeCluster", wantErr: "missing permissions: eks:DescribeCluster"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if err := r.ParseForm(); err != nil {
 					t.Error(err)
 				}
-				if resource := r.Form.Get("ResourceArns.member.1"); strings.Contains(resource, "::*:") {
-					t.Errorf("account not filled in: %s", resource)
+				if r.Form.Get("ActionNames.member.1") == "s3:PutObject" {
+					want := "arn:aws:s3:::unitune-buildctx-111111111111-us-east-1/contexts/*"
+					if got := r.Form.Get("ResourceArns.member.1"); got != want {
+						t.Errorf("upload checked against %q, want %q", got, want)
+					}
 				}
 				fmt.Fprint(w, `<SimulatePrincipalPolicyResponse><SimulatePrincipalPolicyResult><EvaluationResults>`)
 				for i := 1; r.Form.Has(fmt.Sprintf("ActionNames.member.%d", i)); i++ {

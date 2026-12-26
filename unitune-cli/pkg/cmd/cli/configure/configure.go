@@ -19,7 +19,7 @@ type ConfigureOptions struct {
 }
 
 func (o *ConfigureOptions) BindFlags(fs *pflag.FlagSet) {
-	fs.BoolVarP(&o.skipConfirm, "yes", "y", false, "Skip confirmation prompt")
+	fs.BoolVarP(&o.skipConfirm, "yes", "y", false, "Skip all confirmation prompts, including CDK's approval of permission changes")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "Only show what would be deployed (cdk diff)")
 }
 
@@ -29,12 +29,15 @@ func (o *ConfigureOptions) Run(c *cobra.Command, args []string) error {
 		confirmationTxt := "unitune will provision cloud resources in your AWS account. This will incur charges. Continue?"
 
 		var confirm bool
-		huh.NewConfirm().
+		err := huh.NewConfirm().
 			Title(confirmationTxt).
 			Affirmative("Yes, proceed").
 			Negative("No, cancel").
 			Value(&confirm).
 			Run()
+		if err != nil {
+			return fmt.Errorf("could not ask for confirmation (use --yes to skip it): %w", err)
+		}
 
 		if !confirm {
 			fmt.Println("Cancelled.")
@@ -89,13 +92,16 @@ func (o *ConfigureOptions) Run(c *cobra.Command, args []string) error {
 	// Bootstrap CDK (idempotent)
 	fmt.Println("   → Bootstrapping CDK...")
 	if err := infra.RunCDK(infraDir, "bootstrap"); err != nil {
-		// Bootstrap might fail if already done, continue anyway
-		fmt.Printf("   ⚠ Bootstrap warning (may already be bootstrapped)\n")
+		return fmt.Errorf("cdk bootstrap failed: %w", err)
 	}
 
 	// Deploy all stacks
 	fmt.Println("   → Deploying stacks...")
-	if err := infra.RunCDK(infraDir, "deploy", "--all", "--require-approval", "broadening"); err != nil {
+	approval := "broadening"
+	if o.skipConfirm {
+		approval = "never"
+	}
+	if err := infra.RunCDK(infraDir, "deploy", "--all", "--require-approval", approval); err != nil {
 		return fmt.Errorf("deployment failed: %w", err)
 	}
 

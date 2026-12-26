@@ -8,7 +8,9 @@ import (
 	"github.com/Cool-fire/unitune/pkg/k8s"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
+	"golang.org/x/oauth2"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/transport"
 	"sigs.k8s.io/aws-iam-authenticator/pkg/token"
 )
 
@@ -64,10 +66,10 @@ func (s *EksService) DescribeCluster(ctx context.Context, clusterName string) (*
 
 // GenerateEKSToken generates an authentication token for EKS cluster access
 // If roleArn is provided, the token will be generated using the assumed role
-func generateEKSToken(clusterName string, roleArn string) (string, error) {
+func generateEKSToken(clusterName string, roleArn string) (*oauth2.Token, error) {
 	gen, err := token.NewGenerator(true, false)
 	if err != nil {
-		return "", fmt.Errorf("failed to create token generator: %w", err)
+		return nil, fmt.Errorf("failed to create token generator: %w", err)
 	}
 
 	tokenOpts := &token.GetTokenOptions{
@@ -82,17 +84,27 @@ func generateEKSToken(clusterName string, roleArn string) (string, error) {
 
 	tok, err := gen.GetWithOptions(tokenOpts)
 	if err != nil {
-		return "", fmt.Errorf("failed to get EKS token: %w", err)
+		return nil, fmt.Errorf("failed to get EKS token: %w", err)
 	}
 
-	return tok.Token, nil
+	return &oauth2.Token{AccessToken: tok.Token, Expiry: tok.Expiration}, nil
+}
+
+// eksTokenSource generates a new token whenever the last one expires, which EKS tokens do after about 15 minutes
+type eksTokenSource struct {
+	clusterName string
+	roleArn     string
+}
+
+func (s eksTokenSource) Token() (*oauth2.Token, error) {
+	return generateEKSToken(s.clusterName, s.roleArn)
 }
 
 // CreateEKSRestConfig creates a Kubernetes REST config for connecting to an EKS cluster
-func createEKSRestConfig(clusterInfo *ClusterInfo, bearerToken string) *rest.Config {
+func createEKSRestConfig(clusterInfo *ClusterInfo, tokens oauth2.TokenSource) *rest.Config {
 	return &rest.Config{
-		Host:        clusterInfo.Endpoint,
-		BearerToken: bearerToken,
+		Host:          clusterInfo.Endpoint,
+		WrapTransport: transport.TokenSourceWrapTransport(tokens),
 		TLSClientConfig: rest.TLSClientConfig{
 			CAData: clusterInfo.CAData,
 		},
@@ -110,14 +122,14 @@ func (s *EksService) NewK8sClientForEKS(clusterName string, roleArn string, name
 		return nil, fmt.Errorf("failed to get cluster info: %w", err)
 	}
 
-	// Generate EKS authentication token
-	bearerToken, err := generateEKSToken(clusterName, roleArn)
-	if err != nil {
+	// Get the first token now, so credential problems are reported here
+	tokens := transport.NewCachedTokenSource(eksTokenSource{clusterName, roleArn})
+	if _, err := tokens.Token(); err != nil {
 		return nil, fmt.Errorf("failed to generate EKS token: %w", err)
 	}
 
 	// Create REST config for Kubernetes client
-	restConfig := createEKSRestConfig(clusterInfo, bearerToken)
+	restConfig := createEKSRestConfig(clusterInfo, tokens)
 
 	return k8s.NewK8sClient(restConfig, namespace)
 }

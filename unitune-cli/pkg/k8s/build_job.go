@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"sync"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -16,7 +19,7 @@ const (
 	jobStatusCheckInterval = 5 * time.Second
 	podDiscoveryInterval   = 2 * time.Second
 	containerReadyInterval = 2 * time.Second
-	defaultJobTimeout      = 15 * time.Minute
+	jobDeleteTimeout       = 30 * time.Second
 )
 
 // BuildJobConfig holds configuration for a build job
@@ -24,7 +27,6 @@ type BuildJobConfig struct {
 	JobName           string
 	InitContainerName string
 	MainContainerName string
-	Timeout           time.Duration
 	JobSpec           *batchv1.Job
 }
 
@@ -42,6 +44,53 @@ func NewBuildJob(config BuildJobConfig, k8sClient *K8sClient) *BuildJob {
 	}
 }
 
+// Run creates the job, streams its logs to out and waits for it to finish.
+// If ctx ends first, the job is deleted so it does not keep a node running.
+func (b *BuildJob) Run(ctx context.Context, out io.Writer) error {
+	err := b.createAndWait(ctx, out)
+	if err == nil || ctx.Err() == nil {
+		return err
+	}
+
+	fmt.Fprintf(out, "🛑 Stopping build job %s...\n", b.config.JobName)
+	deleteCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobDeleteTimeout)
+	defer cancel()
+	if deleteErr := b.delete(deleteCtx); deleteErr != nil {
+		return fmt.Errorf("%w; job %s may still be running: %v", ctx.Err(), b.config.JobName, deleteErr)
+	}
+	return ctx.Err()
+}
+
+func (b *BuildJob) createAndWait(ctx context.Context, out io.Writer) error {
+	if err := b.Create(ctx); err != nil {
+		return err
+	}
+
+	fmt.Fprintln(out, "📋 Streaming build logs...")
+	var logs sync.WaitGroup
+	logs.Go(func() {
+		if err := b.StreamLogs(ctx, out); err != nil && ctx.Err() == nil {
+			fmt.Fprintf(os.Stderr, "Warning: failed to stream logs: %v\n", err)
+		}
+	})
+
+	if err := b.WaitForCompletion(ctx); err != nil {
+		return err
+	}
+	logs.Wait()
+	return nil
+}
+
+func (b *BuildJob) delete(ctx context.Context) error {
+	// Background also deletes the job's pods
+	policy := metav1.DeletePropagationBackground
+	err := b.k8sClient.clientset.BatchV1().Jobs(b.k8sClient.namespace).Delete(ctx, b.config.JobName, metav1.DeleteOptions{PropagationPolicy: &policy})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
 // Create creates the Kubernetes Job
 func (b *BuildJob) Create(ctx context.Context) error {
 	_, err := b.k8sClient.clientset.BatchV1().Jobs(b.k8sClient.namespace).Create(ctx, b.config.JobSpec, metav1.CreateOptions{})
@@ -51,29 +100,31 @@ func (b *BuildJob) Create(ctx context.Context) error {
 	return nil
 }
 
-// WaitForCompletion waits for the job to complete or fail
+// WaitForCompletion waits for the job to complete or fail, or for ctx to end
 func (b *BuildJob) WaitForCompletion(ctx context.Context) error {
-	timeout := b.config.Timeout
-	if timeout == 0 {
-		timeout = defaultJobTimeout
-	}
-
 	ticker := time.NewTicker(jobStatusCheckInterval)
 	defer ticker.Stop()
 
-	timeoutCh := time.After(timeout)
-
+	warned := false
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-timeoutCh:
-			return fmt.Errorf("timeout waiting for job %s to complete", b.config.JobName)
 		case <-ticker.C:
 			job, err := b.k8sClient.clientset.BatchV1().Jobs(b.k8sClient.namespace).Get(ctx, b.config.JobName, metav1.GetOptions{})
-			if err != nil {
+			if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
 				return fmt.Errorf("failed to get job status: %w", err)
 			}
+			if err != nil {
+				// A failed check says nothing about the build, so try again.
+				// That includes an expired login, which the next check renews.
+				if !warned && ctx.Err() == nil {
+					fmt.Fprintf(os.Stderr, "Warning: could not check the build, will keep trying: %v\n", err)
+				}
+				warned = true
+				continue
+			}
+			warned = false
 
 			// Check for completion
 			for _, condition := range job.Status.Conditions {
@@ -218,4 +269,3 @@ func (b *BuildJob) streamContainerLogs(ctx context.Context, podName, containerNa
 
 	return nil
 }
-
