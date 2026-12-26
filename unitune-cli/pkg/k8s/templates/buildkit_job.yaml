@@ -9,6 +9,7 @@ metadata:
 spec:
   ttlSecondsAfterFinished: 300
   backoffLimit: 2
+  activeDeadlineSeconds: {{ .TimeoutSeconds }}
   template:
     metadata:
       labels:

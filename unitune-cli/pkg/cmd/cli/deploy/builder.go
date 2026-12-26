@@ -2,10 +2,14 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
-	"sync"
+	"regexp"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Cool-fire/unitune/pkg/aws"
@@ -19,7 +23,8 @@ const (
 	defaultServiceAccount    = "unitune-builder"
 	defaultInitContainerName = "aws-setup"
 	defaultMainContainerName = "buildkit"
-	buildJobTimeout          = 15 * time.Minute
+	defaultBuildTimeout      = time.Hour
+	maxImageTagLength        = 128
 )
 
 // BuilderConfig holds configuration for the container build process
@@ -30,24 +35,36 @@ type BuilderConfig struct {
 	S3Key      string
 	ContextDir string
 	ImageName  string
+	Timeout    time.Duration
 	DryRun     bool
+}
+
+var invalidTagChars = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
+
+// imageTag names an image after its directory and build, so every build keeps its own tag
+func imageTag(contextDir, buildID string) (string, error) {
+	name := strings.Trim(invalidTagChars.ReplaceAllString(filepath.Base(contextDir), "-"), ".-")
+	if name == "" {
+		return "", fmt.Errorf("could not infer image tag from directory %s", contextDir)
+	}
+	if limit := maxImageTagLength - len("-"+buildID); len(name) > limit {
+		name = name[:limit]
+	}
+	return name + "-" + buildID, nil
 }
 
 // BuildContainer orchestrates the container build process using BuildKit on EKS
 func BuildContainer(cfg BuilderConfig) error {
-	ctx := context.Background()
-
-	// Infer image tag from directory name
-	imageTag := filepath.Base(cfg.ContextDir)
-	if imageTag == "" || imageTag == "." {
-		return fmt.Errorf("could not infer image tag from context directory")
-	}
-
-	// Build timestamp for job naming
+	// Build timestamp for job and image naming
 	timestamp := time.Now().Format("20060102150405")
 
+	tag, err := imageTag(cfg.ContextDir, timestamp)
+	if err != nil {
+		return err
+	}
+
 	// Prepare job parameters
-	// Use the configured ECR repository (default: unitune) with directory name as tag
+	// Use the configured ECR repository (default: unitune) with the directory name and timestamp as tag
 	params := k8s.BuildKitJobParams{
 		JobName:            fmt.Sprintf("unitune-build-%s", timestamp),
 		Namespace:          defaultNamespace,
@@ -57,8 +74,9 @@ func BuildContainer(cfg BuilderConfig) error {
 		S3Key:              cfg.S3Key,
 		ECRRegistry:        fmt.Sprintf("%s.dkr.ecr.%s.amazonaws.com", cfg.AccountID, cfg.AWSConfig.Region),
 		ImageName:          cfg.ImageName,
-		ImageTag:           imageTag,
+		ImageTag:           tag,
 		AWSRegion:          cfg.AWSConfig.Region,
+		TimeoutSeconds:     int64(cfg.Timeout.Seconds()),
 	}
 
 	// Dry run mode - just print the rendered YAML
@@ -72,31 +90,19 @@ func BuildContainer(cfg BuilderConfig) error {
 		return err
 	}
 
-	// Create the job
+	// Ctrl+C or the timeout stops the build in the cluster as well
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+
 	fmt.Printf("🚀 Creating build job: %s\n", params.JobName)
-	if err := buildJob.Create(ctx); err != nil {
-		return fmt.Errorf("failed to create build job: %w", err)
-	}
-
-	// Stream logs in background with synchronization
-	fmt.Println("📋 Streaming build logs...")
-	var logWg sync.WaitGroup
-	logWg.Add(1)
-	go func() {
-		defer logWg.Done()
-		if err := buildJob.StreamLogs(ctx, os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: failed to stream logs: %v\n", err)
+	if err := buildJob.Run(ctx, os.Stdout); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("build did not finish within %s (raise it with --timeout): %w", cfg.Timeout, err)
 		}
-	}()
-
-	// Wait for job completion
-	fmt.Println("⏳ Waiting for build to complete...")
-	if err := buildJob.WaitForCompletion(ctx); err != nil {
 		return fmt.Errorf("build failed: %w", err)
 	}
-
-	// Wait for log streaming to finish
-	logWg.Wait()
 
 	fmt.Printf("✅ Image pushed: %s/%s:%s\n", params.ECRRegistry, params.ImageName, params.ImageTag)
 	return nil
@@ -128,7 +134,6 @@ func createBuildJob(awsCfg awsclient.Config, accountID string, params k8s.BuildK
 		JobName:           params.JobName,
 		InitContainerName: defaultInitContainerName,
 		MainContainerName: defaultMainContainerName,
-		Timeout:           buildJobTimeout,
 		JobSpec:           job,
 	}
 

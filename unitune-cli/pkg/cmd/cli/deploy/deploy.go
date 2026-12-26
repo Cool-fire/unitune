@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/Cool-fire/unitune/pkg/aws"
 	"github.com/spf13/cobra"
@@ -13,14 +14,20 @@ import (
 type DeployOptions struct {
 	DryRun    bool
 	ImageName string
+	Timeout   time.Duration
 }
 
 func (o *DeployOptions) BindFlags(fs *pflag.FlagSet) {
 	fs.BoolVar(&o.DryRun, "dry-run", false, "Print the BuildKit job YAML without submitting to the cluster")
 	fs.StringVar(&o.ImageName, "image-name", "unitune", "ECR repository name for the image")
+	fs.DurationVar(&o.Timeout, "timeout", defaultBuildTimeout, "Stop the build if it takes longer than this")
 }
 
 func (o *DeployOptions) Run(cmd *cobra.Command, args []string) error {
+	if o.Timeout < time.Second {
+		return fmt.Errorf("--timeout must be at least 1s")
+	}
+
 	cfg, err := aws.GetAwsConfig()
 	if err != nil {
 		return fmt.Errorf("failed to get AWS config: %w", err)
@@ -58,6 +65,7 @@ func (o *DeployOptions) Run(cmd *cobra.Command, args []string) error {
 		S3Key:      s3Key,
 		ContextDir: contextDir,
 		ImageName:  o.ImageName,
+		Timeout:    o.Timeout,
 		DryRun:     o.DryRun,
 	}
 

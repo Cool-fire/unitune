@@ -16,7 +16,7 @@ func TestCheckRequiredPermissions(t *testing.T) {
 		wantErr string
 	}{
 		"all allowed": {},
-		"one denied":  {denied: "eks:CreateCluster", wantErr: "missing permissions: eks:CreateCluster"},
+		"one denied":  {denied: "eks:DescribeCluster", wantErr: "missing permissions: eks:DescribeCluster"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

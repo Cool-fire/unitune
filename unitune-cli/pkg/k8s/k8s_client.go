@@ -9,7 +9,7 @@ import (
 
 // K8sClient wraps the Kubernetes clientset for generic operations
 type K8sClient struct {
-	clientset *kubernetes.Clientset
+	clientset kubernetes.Interface
 	namespace string
 }
 
