@@ -82,7 +82,8 @@ func TestWaitForCompletion(t *testing.T) {
 		"complete":                   {job: complete},
 		"failed":                     {job: failed, wantErr: true},
 		"complete after a bad check": {firstErr: errors.New("connection reset"), job: complete},
-		"access denied":              {firstErr: apierrors.NewUnauthorized("expired"), job: complete, wantErr: true},
+		"complete after a bad login": {firstErr: apierrors.NewUnauthorized("expired"), job: complete},
+		"access denied":              {firstErr: apierrors.NewForbidden(batchv1.Resource("jobs"), "job", nil), job: complete, wantErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

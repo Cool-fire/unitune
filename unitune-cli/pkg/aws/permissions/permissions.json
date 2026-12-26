@@ -13,7 +13,9 @@
                 "cloudformation:ExecuteChangeSet",
                 "cloudformation:DeleteChangeSet"
             ],
-            "Resource": "*"
+            "Resource": [
+                "arn:aws:cloudformation:{region}:{account}:stack/CDKToolkit/*"
+            ]
         },
         {
             "Sid": "CdkBootstrapRoles",
@@ -27,7 +29,13 @@
                 "iam:ListRolePolicies",
                 "iam:ListAttachedRolePolicies"
             ],
-            "Resource": "*"
+            "Resource": [
+                "arn:aws:iam::{account}:role/cdk-hnb659fds-cfn-exec-role-{account}-{region}",
+                "arn:aws:iam::{account}:role/cdk-hnb659fds-deploy-role-{account}-{region}",
+                "arn:aws:iam::{account}:role/cdk-hnb659fds-file-publishing-role-{account}-{region}",
+                "arn:aws:iam::{account}:role/cdk-hnb659fds-image-publishing-role-{account}-{region}",
+                "arn:aws:iam::{account}:role/cdk-hnb659fds-lookup-role-{account}-{region}"
+            ]
         },
         {
             "Sid": "CdkBootstrapBucket",
@@ -40,7 +48,9 @@
                 "s3:PutEncryptionConfiguration",
                 "s3:PutLifecycleConfiguration"
             ],
-            "Resource": "*"
+            "Resource": [
+                "arn:aws:s3:::cdk-hnb659fds-assets-{account}-{region}"
+            ]
         },
         {
             "Sid": "CdkBootstrapRepository",
@@ -54,7 +64,9 @@
                 "ecr:PutLifecyclePolicy",
                 "ecr:SetRepositoryPolicy"
             ],
-            "Resource": "*"
+            "Resource": [
+                "arn:aws:ecr:{region}:{account}:repository/cdk-hnb659fds-container-assets-{account}-{region}"
+            ]
         },
         {
             "Sid": "CdkBootstrapVersion",
@@ -63,7 +75,9 @@
                 "ssm:GetParameters",
                 "ssm:PutParameter"
             ],
-            "Resource": "*"
+            "Resource": [
+                "arn:aws:ssm:{region}:{account}:parameter/cdk-bootstrap/hnb659fds/version"
+            ]
         },
         {
             "Sid": "CdkRoles",
@@ -71,7 +85,11 @@
             "Action": [
                 "sts:AssumeRole"
             ],
-            "Resource": "arn:aws:iam::*:role/cdk-hnb659fds-*"
+            "Resource": [
+                "arn:aws:iam::{account}:role/cdk-hnb659fds-deploy-role-{account}-{region}",
+                "arn:aws:iam::{account}:role/cdk-hnb659fds-file-publishing-role-{account}-{region}",
+                "arn:aws:iam::{account}:role/cdk-hnb659fds-lookup-role-{account}-{region}"
+            ]
         },
         {
             "Sid": "CdkLookups",
@@ -79,15 +97,9 @@
             "Action": [
                 "ec2:DescribeAvailabilityZones"
             ],
-            "Resource": "*"
-        },
-        {
-            "Sid": "PermissionCheck",
-            "Effect": "Allow",
-            "Action": [
-                "iam:SimulatePrincipalPolicy"
-            ],
-            "Resource": "*"
+            "Resource": [
+                "*"
+            ]
         },
         {
             "Sid": "ClusterAccess",
@@ -95,7 +107,9 @@
             "Action": [
                 "eks:DescribeCluster"
             ],
-            "Resource": "*"
+            "Resource": [
+                "arn:aws:eks:{region}:{account}:cluster/unitune-cluster"
+            ]
         },
         {
             "Sid": "ClusterAdminRole",
@@ -103,7 +117,9 @@
             "Action": [
                 "sts:AssumeRole"
             ],
-            "Resource": "arn:aws:iam::*:role/unitune-cluster-admin"
+            "Resource": [
+                "arn:aws:iam::{account}:role/unitune-cluster-admin"
+            ]
         },
         {
             "Sid": "BuildContextUpload",
@@ -111,7 +127,9 @@
             "Action": [
                 "s3:PutObject"
             ],
-            "Resource": "*"
+            "Resource": [
+                "arn:aws:s3:::unitune-buildctx-{account}-{region}/contexts/*"
+            ]
         }
     ]
 }

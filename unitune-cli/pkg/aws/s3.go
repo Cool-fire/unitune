@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
@@ -38,9 +37,4 @@ func (s *S3Service) UploadToS3(bucketName string, key string, body io.Reader) er
 	}
 
 	return nil
-}
-
-func GenerateBuildContextKey() string {
-	timestamp := time.Now().Format("20060102150405")
-	return fmt.Sprintf("contexts/%s.tar", timestamp)
 }

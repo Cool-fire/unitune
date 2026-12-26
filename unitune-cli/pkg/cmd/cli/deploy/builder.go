@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -31,6 +32,7 @@ const (
 type BuilderConfig struct {
 	AWSConfig  awsclient.Config
 	AccountID  string
+	BuildID    string
 	S3Bucket   string
 	S3Key      string
 	ContextDir string
@@ -40,6 +42,11 @@ type BuilderConfig struct {
 }
 
 var invalidTagChars = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
+
+// newBuildID returns the current time plus random characters, so builds started in the same second differ
+func newBuildID() string {
+	return time.Now().Format("20060102150405") + "-" + strings.ToLower(rand.Text()[:8])
+}
 
 // imageTag names an image after its directory and build, so every build keeps its own tag
 func imageTag(contextDir, buildID string) (string, error) {
@@ -55,20 +62,17 @@ func imageTag(contextDir, buildID string) (string, error) {
 
 // BuildContainer orchestrates the container build process using BuildKit on EKS
 func BuildContainer(cfg BuilderConfig) error {
-	// Build timestamp for job and image naming
-	timestamp := time.Now().Format("20060102150405")
-
-	tag, err := imageTag(cfg.ContextDir, timestamp)
+	tag, err := imageTag(cfg.ContextDir, cfg.BuildID)
 	if err != nil {
 		return err
 	}
 
 	// Prepare job parameters
-	// Use the configured ECR repository (default: unitune) with the directory name and timestamp as tag
+	// Use the configured ECR repository (default: unitune) with the directory name and build ID as tag
 	params := k8s.BuildKitJobParams{
-		JobName:            fmt.Sprintf("unitune-build-%s", timestamp),
+		JobName:            fmt.Sprintf("unitune-build-%s", cfg.BuildID),
 		Namespace:          defaultNamespace,
-		BuildID:            timestamp,
+		BuildID:            cfg.BuildID,
 		ServiceAccountName: defaultServiceAccount,
 		S3Bucket:           cfg.S3Bucket,
 		S3Key:              cfg.S3Key,

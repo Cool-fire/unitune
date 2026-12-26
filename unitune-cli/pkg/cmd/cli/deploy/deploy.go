@@ -48,7 +48,8 @@ func (o *DeployOptions) Run(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to get S3 bucket name: %w", err)
 	}
 
-	s3Key := aws.GenerateBuildContextKey()
+	buildID := newBuildID()
+	s3Key := fmt.Sprintf("contexts/%s.tar", buildID)
 
 	if !o.DryRun {
 		s3Service := aws.NewS3Service(cfg)
@@ -61,6 +62,7 @@ func (o *DeployOptions) Run(cmd *cobra.Command, args []string) error {
 	builderCfg := BuilderConfig{
 		AWSConfig:  cfg,
 		AccountID:  accountID,
+		BuildID:    buildID,
 		S3Bucket:   bucketName,
 		S3Key:      s3Key,
 		ContextDir: contextDir,

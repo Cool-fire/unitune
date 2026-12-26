@@ -105,19 +105,26 @@ func (b *BuildJob) WaitForCompletion(ctx context.Context) error {
 	ticker := time.NewTicker(jobStatusCheckInterval)
 	defer ticker.Stop()
 
+	warned := false
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
 			job, err := b.k8sClient.clientset.BatchV1().Jobs(b.k8sClient.namespace).Get(ctx, b.config.JobName, metav1.GetOptions{})
-			if apierrors.IsNotFound(err) || apierrors.IsUnauthorized(err) || apierrors.IsForbidden(err) {
+			if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
 				return fmt.Errorf("failed to get job status: %w", err)
 			}
 			if err != nil {
-				// A failed check says nothing about the build, so try again
+				// A failed check says nothing about the build, so try again.
+				// That includes an expired login, which the next check renews.
+				if !warned && ctx.Err() == nil {
+					fmt.Fprintf(os.Stderr, "Warning: could not check the build, will keep trying: %v\n", err)
+				}
+				warned = true
 				continue
 			}
+			warned = false
 
 			// Check for completion
 			for _, condition := range job.Status.Conditions {
