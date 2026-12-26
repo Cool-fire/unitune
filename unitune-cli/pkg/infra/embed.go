@@ -57,8 +57,9 @@ func EnsureInfraExtracted() (string, error) {
 
 // extractToDir extracts the embedded infrastructure to the specified directory
 func extractToDir(targetDir string) error {
-	// Clean up existing directory if partial extraction
-	os.RemoveAll(targetDir)
+	if err := removeExtracted(targetDir); err != nil {
+		return fmt.Errorf("failed to clean infra directory: %w", err)
+	}
 
 	// Create the directory
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
@@ -98,6 +99,27 @@ func extractToDir(targetDir string) error {
 		return fmt.Errorf("failed to extract infra: %w", err)
 	}
 
+	return nil
+}
+
+// removeExtracted clears a previous extraction but keeps node_modules, so npm install only applies changes
+func removeExtracted(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+
+	for _, entry := range entries {
+		if entry.Name() == "node_modules" {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

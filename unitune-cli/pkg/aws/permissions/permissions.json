@@ -180,7 +180,10 @@
                 "ec2:CreateTags",
                 "ec2:DeleteTags",
                 "ec2:DescribeAvailabilityZones",
-                "ec2:DescribeLaunchTemplateVersions"
+                "ec2:DescribeLaunchTemplateVersions",
+                "ec2:CreateVpcEndpoint",
+                "ec2:DeleteVpcEndpoints",
+                "ec2:DescribeVpcEndpoints"
             ],
             "Resource": "*"
         },

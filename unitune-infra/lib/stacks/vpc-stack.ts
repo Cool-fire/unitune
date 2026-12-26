@@ -1,7 +1,6 @@
-import { Construct } from 'constructs/lib/construct';
+import { Construct } from 'constructs';
 import * as cdk from 'aws-cdk-lib';
-import { FlowLogDestination, FlowLogTrafficType, Vpc } from 'aws-cdk-lib/aws-ec2';
-import { Tags } from 'aws-cdk-lib';
+import { FlowLogDestination, FlowLogTrafficType, GatewayVpcEndpointAwsService, Vpc } from 'aws-cdk-lib/aws-ec2';
 
 export class VpcStack extends cdk.Stack {
   public readonly vpc: Vpc;
@@ -12,16 +11,16 @@ export class VpcStack extends cdk.Stack {
       vpcName: 'UnituneVpc',
       maxAzs: 99, // Maximum number of Availability Zones to use
       natGateways: 2,
+      // Free, and keeps S3 traffic (including ECR image layers) off the NAT gateways
+      gatewayEndpoints: {
+        S3: { service: GatewayVpcEndpointAwsService.S3 },
+      },
       flowLogs: {
         VpcFlowlogs: {
           trafficType: FlowLogTrafficType.ALL,
           destination: FlowLogDestination.toCloudWatchLogs(),
         },
       },
-    });
-
-    this.vpc.privateSubnets.forEach((subnet) => {
-      Tags.of(subnet).add('karpenter.sh/discovery', 'true');
     });
   }
 }

@@ -1,14 +1,14 @@
 import { Aws, Duration } from 'aws-cdk-lib';
-import { Cluster, IdentityType, ServiceAccount } from 'aws-cdk-lib/aws-eks';
+import { Cluster, HelmChart, IdentityType, ServiceAccount } from 'aws-cdk-lib/aws-eks';
 import { Rule } from 'aws-cdk-lib/aws-events';
 import { SqsQueue } from 'aws-cdk-lib/aws-events-targets';
 import { ManagedPolicy, Policy, PolicyStatement, Role, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
 import { Asset } from 'aws-cdk-lib/aws-s3-assets';
 import { Queue, QueuePolicy } from 'aws-cdk-lib/aws-sqs';
-import { Construct } from 'constructs/lib/construct';
+import { Construct } from 'constructs';
 import path from 'path';
 
-const KARPENTER_VERISON = '1.6.3';
+const KARPENTER_VERISON = '1.14.5';
 
 export interface KarpenterProps {
   readonly clusterName: string;
@@ -19,6 +19,7 @@ export interface KarpenterProps {
 }
 
 export class Karpenter extends Construct {
+  public readonly chart: HelmChart;
   private readonly serviceAccountName: string;
   private readonly namespace: string;
   private readonly nodeRole: Role;
@@ -65,7 +66,7 @@ export class Karpenter extends Construct {
     karpenterControllerPolicy.attachToRole(this.serviceAccount.role);
 
     // Install the main Karpenter chart first (provides CRDs and controller)
-    const karpenterChart = this.cluster.addHelmChart('Karpeneter-chart', {
+    this.chart = this.cluster.addHelmChart('Karpeneter-chart', {
       chart: 'Karpenter',
       repository: 'oci://public.ecr.aws/karpenter/karpenter',
       namespace: this.namespace,
@@ -88,6 +89,12 @@ export class Karpenter extends Construct {
       },
     });
 
+    // Pods only get AWS credentials if the pod identity association exists when they are created
+    this.chart.node.addDependency(this.serviceAccount, karpenterControllerPolicy);
+    if (this.cluster.eksPodIdentityAgent) {
+      this.chart.node.addDependency(this.cluster.eksPodIdentityAgent);
+    }
+
     const karpenterConfigAsset = new Asset(this, 'KarpenterConfigAsset', {
       path: path.join(__dirname, '../../helm/karpenter-config'),
     });
@@ -104,7 +111,7 @@ export class Karpenter extends Construct {
     });
 
     // Ensure CRDs are installed before NodePool/EC2NodeClass resources
-    karpenterConfigChart.node.addDependency(karpenterChart);
+    karpenterConfigChart.node.addDependency(this.chart);
   }
 
   private addEventBridgeRules(interruptionQueue: Queue) {
@@ -237,6 +244,7 @@ export class Karpenter extends Construct {
         'ec2:DescribeAvailabilityZones',
         'ec2:DescribeImages',
         'ec2:DescribeInstances',
+        'ec2:DescribeInstanceStatus',
         'ec2:DescribeInstanceTypeOfferings',
         'ec2:DescribeInstanceTypes',
         'ec2:DescribeLaunchTemplates',
@@ -325,7 +333,7 @@ export class Karpenter extends Construct {
     const allowInstanceProfileReadActions = new PolicyStatement({
       sid: 'AllowInstanceProfileReadActions',
       resources: ['*'],
-      actions: ['iam:GetInstanceProfile'],
+      actions: ['iam:GetInstanceProfile', 'iam:ListInstanceProfiles'],
     });
 
     const allowAPIServerEndpointDiscovery = new PolicyStatement({
@@ -355,7 +363,7 @@ export class Karpenter extends Construct {
       const allowSQSReadActions = new PolicyStatement({
         sid: 'AllowSQSReadActions',
         resources: [this.interruptionQueue.queueArn],
-        actions: ['sqs:ReceiveMessage', 'sqs:DeleteMessage', 'sqs:GetQueueAttributes'],
+        actions: ['sqs:ReceiveMessage', 'sqs:DeleteMessage', 'sqs:GetQueueUrl'],
       });
 
       controllerPolicies.push(allowSQSReadActions);

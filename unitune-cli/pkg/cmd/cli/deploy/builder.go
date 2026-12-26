@@ -25,6 +25,7 @@ const (
 // BuilderConfig holds configuration for the container build process
 type BuilderConfig struct {
 	AWSConfig  awsclient.Config
+	AccountID  string
 	S3Bucket   string
 	S3Key      string
 	ContextDir string
@@ -35,12 +36,6 @@ type BuilderConfig struct {
 // BuildContainer orchestrates the container build process using BuildKit on EKS
 func BuildContainer(cfg BuilderConfig) error {
 	ctx := context.Background()
-
-	// Get AWS account ID
-	accountID, err := aws.GetAccountID(cfg.AWSConfig)
-	if err != nil {
-		return fmt.Errorf("failed to get AWS account ID: %w", err)
-	}
 
 	// Infer image tag from directory name
 	imageTag := filepath.Base(cfg.ContextDir)
@@ -60,7 +55,7 @@ func BuildContainer(cfg BuilderConfig) error {
 		ServiceAccountName: defaultServiceAccount,
 		S3Bucket:           cfg.S3Bucket,
 		S3Key:              cfg.S3Key,
-		ECRRegistry:        fmt.Sprintf("%s.dkr.ecr.%s.amazonaws.com", accountID, cfg.AWSConfig.Region),
+		ECRRegistry:        fmt.Sprintf("%s.dkr.ecr.%s.amazonaws.com", cfg.AccountID, cfg.AWSConfig.Region),
 		ImageName:          cfg.ImageName,
 		ImageTag:           imageTag,
 		AWSRegion:          cfg.AWSConfig.Region,
@@ -72,7 +67,7 @@ func BuildContainer(cfg BuilderConfig) error {
 	}
 
 	// Create the BuildJob on EKS
-	buildJob, err := createBuildJob(cfg.AWSConfig, accountID, params)
+	buildJob, err := createBuildJob(cfg.AWSConfig, cfg.AccountID, params)
 	if err != nil {
 		return err
 	}

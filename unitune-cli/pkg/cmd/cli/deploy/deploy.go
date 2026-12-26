@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 
 	"github.com/Cool-fire/unitune/pkg/aws"
-	awsclient "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -32,21 +31,29 @@ func (o *DeployOptions) Run(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to get build context: %w", err)
 	}
 
-	bucketName, err := getS3BucketName(cfg)
+	accountID, err := aws.GetAccountID(cfg)
+	if err != nil {
+		return fmt.Errorf("failed to get AWS account ID: %w", err)
+	}
+
+	bucketName, err := getS3BucketName(accountID, cfg.Region)
 	if err != nil {
 		return fmt.Errorf("failed to get S3 bucket name: %w", err)
 	}
 
 	s3Key := aws.GenerateBuildContextKey()
-	s3Service := aws.NewS3Service(cfg)
 
-	if err := uploadBuildContext(s3Service, bucketName, s3Key, contextDir, dockerfile); err != nil {
-		return fmt.Errorf("failed to upload build context: %w", err)
+	if !o.DryRun {
+		s3Service := aws.NewS3Service(cfg)
+		if err := uploadBuildContext(s3Service, bucketName, s3Key, contextDir, dockerfile); err != nil {
+			return fmt.Errorf("failed to upload build context: %w", err)
+		}
 	}
 
 	// Build container using BuildKit on EKS
 	builderCfg := BuilderConfig{
 		AWSConfig:  cfg,
+		AccountID:  accountID,
 		S3Bucket:   bucketName,
 		S3Key:      s3Key,
 		ContextDir: contextDir,
@@ -83,13 +90,7 @@ func validateDockerfile(contextDir, dockerfile string) error {
 	return nil
 }
 
-func getS3BucketName(cfg awsclient.Config) (string, error) {
-	accountID, err := aws.GetAccountID(cfg)
-	if err != nil {
-		return "", fmt.Errorf("failed to get AWS account ID: %w", err)
-	}
-
-	region := cfg.Region
+func getS3BucketName(accountID, region string) (string, error) {
 	if region == "" {
 		return "", fmt.Errorf("AWS region not configured")
 	}

@@ -23,13 +23,13 @@ spec:
       volumes:
         - name: build-context
           emptyDir:
-            sizeLimit: 5Gi
+            sizeLimit: 10Gi # holds the archive and the extracted copy
         - name: docker-config
           emptyDir:
             sizeLimit: 10Mi
       initContainers:
         - name: aws-setup
-          image: public.ecr.aws/bitnami/aws-cli:latest
+          image: public.ecr.aws/aws-cli/aws-cli:2.44.8
           env:
             - name: S3_BUCKET
               value: "{{ .S3Bucket }}"
@@ -48,10 +48,9 @@ spec:
           args:
             - |
               set -e
-              echo "[1/3] Downloading build context from s3://${S3_BUCKET}/${S3_KEY}"
-              aws s3 cp "s3://${S3_BUCKET}/${S3_KEY}" - | tar -xC /build
-              echo "[2/3] Extracting build context ($(du -sh /build | cut -f1))"
-              echo "[3/3] Configuring ECR authentication"
+              echo "[1/2] Downloading build context from s3://${S3_BUCKET}/${S3_KEY}"
+              aws s3 cp "s3://${S3_BUCKET}/${S3_KEY}" /build/context.tar
+              echo "[2/2] Configuring ECR authentication"
               mkdir -p /docker-config/.docker
               ECR_PASSWORD=$(aws ecr get-login-password --region ${AWS_REGION})
               cat > /docker-config/.docker/config.json <<EOF
@@ -85,7 +84,6 @@ spec:
           volumeMounts:
             - name: build-context
               mountPath: /build
-              readOnly: true
             - name: docker-config
               mountPath: /docker-config
               readOnly: true
@@ -93,11 +91,13 @@ spec:
           args:
             - |
               set -e
+              mkdir -p /build/src
+              tar -xf /build/context.tar -C /build/src
               buildctl-daemonless.sh build \
                 --progress=plain \
                 --frontend dockerfile.v0 \
-                --local context=/build \
-                --local dockerfile=/build \
+                --local context=/build/src \
+                --local dockerfile=/build/src \
                 --output type=image,name=${IMAGE_URI},push=true,compression=zstd,oci-mediatypes=true
           resources:
             requests:

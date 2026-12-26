@@ -4,7 +4,7 @@ import { Code, Function, Runtime } from 'aws-cdk-lib/aws-lambda';
 import { Effect, PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { CustomResource, Duration } from 'aws-cdk-lib';
 import { Provider } from 'aws-cdk-lib/custom-resources';
-import { Construct } from 'constructs/lib/construct';
+import { Construct } from 'constructs';
 import * as path from 'path';
 
 export interface KarpenterCleanupProps {
@@ -21,7 +21,7 @@ export class KarpenterCleanup extends Construct {
     const stack = cdk.Stack.of(this);
     const region = props.region ?? stack.region ?? Aws.REGION;
 
-    // Lambda function to cleanup Karpenter resources (EC2 instances and IAM instance profiles)
+    // Lambda function to cleanup Karpenter resources (EC2 instances, IAM instance profiles and network interfaces)
     const cleanupFunction = new Function(this, 'KarpenterCleanupFunction', {
       runtime: Runtime.PYTHON_3_12,
       handler: 'index.handler',
@@ -39,12 +39,35 @@ export class KarpenterCleanup extends Construct {
         effect: Effect.ALLOW,
         actions: [
           'ec2:DescribeInstances',
-          'ec2:TerminateInstances',
+          'ec2:DescribeNetworkInterfaces',
           'iam:ListInstanceProfilesForRole',
           'iam:RemoveRoleFromInstanceProfile',
           'iam:DeleteInstanceProfile',
         ],
         resources: ['*'],
+      }),
+    );
+
+    // Only this cluster's Karpenter nodes and VPC CNI network interfaces may be deleted
+    cleanupFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ['ec2:TerminateInstances'],
+        resources: ['*'],
+        conditions: { StringEquals: { 'aws:ResourceTag/eks:eks-cluster-name': props.clusterName } },
+      }),
+    );
+    cleanupFunction.addToRolePolicy(
+      new PolicyStatement({
+        effect: Effect.ALLOW,
+        actions: ['ec2:DeleteNetworkInterface'],
+        resources: ['*'],
+        conditions: {
+          StringEquals: {
+            'aws:ResourceTag/cluster.k8s.amazonaws.com/name': props.clusterName,
+            'aws:ResourceTag/eks:eni:owner': 'amazon-vpc-cni',
+          },
+        },
       }),
     );
 

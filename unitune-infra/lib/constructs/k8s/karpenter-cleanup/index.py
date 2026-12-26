@@ -1,5 +1,4 @@
 import boto3
-import json
 import os
 import logging
 import time
@@ -11,7 +10,7 @@ logger.setLevel(logging.INFO)
 def wait_for_karpenter_nodes_terminated(cluster_name, region, timeout=300):
     """
     Wait for all Karpenter-managed EC2 instances to terminate.
-    Karpenter tags instances with karpenter.sh/nodepool.
+    Karpenter tags instances with karpenter.sh/nodepool and kubernetes.io/cluster/<cluster_name>.
     """
     ec2 = boto3.client('ec2', region_name=region)
     start_time = time.time()
@@ -21,7 +20,7 @@ def wait_for_karpenter_nodes_terminated(cluster_name, region, timeout=300):
         response = ec2.describe_instances(
             Filters=[
                 {'Name': 'tag:karpenter.sh/nodepool', 'Values': ['*']},
-                {'Name': 'tag:karpenter.sh/discovery', 'Values': [cluster_name]},
+                {'Name': f'tag:kubernetes.io/cluster/{cluster_name}', 'Values': ['owned']},
                 {'Name': 'instance-state-name', 'Values': ['pending', 'running', 'stopping', 'shutting-down']}
             ]
         )
@@ -108,6 +107,44 @@ def cleanup_instance_profiles(cluster_name, region, max_retries=5):
         logger.warning(f"Error listing instance profiles: {str(e)}")
 
 
+def cleanup_network_interfaces(cluster_name, region, timeout=90):
+    """
+    Delete network interfaces that the VPC CNI created and terminated nodes left behind.
+    They block deletion of the subnets and of the cluster security group.
+    """
+    ec2 = boto3.client('ec2', region_name=region)
+    deadline = time.time() + timeout
+
+    while True:
+        interfaces = ec2.describe_network_interfaces(
+            Filters=[
+                {'Name': 'tag:cluster.k8s.amazonaws.com/name', 'Values': [cluster_name]},
+                {'Name': 'tag:eks:eni:owner', 'Values': ['amazon-vpc-cni']},
+            ]
+        )['NetworkInterfaces']
+
+        if not interfaces:
+            logger.info("No leftover network interfaces")
+            return True
+
+        if time.time() >= deadline:
+            logger.warning(f"Network interfaces still present: {[i['NetworkInterfaceId'] for i in interfaces]}")
+            return False
+
+        for interface in interfaces:
+            # One that is still detaching becomes available on a later pass
+            if interface['Status'] != 'available':
+                continue
+            interface_id = interface['NetworkInterfaceId']
+            try:
+                ec2.delete_network_interface(NetworkInterfaceId=interface_id)
+                logger.info(f"Deleted network interface: {interface_id}")
+            except Exception as e:
+                logger.warning(f"Error deleting network interface {interface_id}: {str(e)}")
+
+        time.sleep(5)
+
+
 def handler(event, context):
     """
     Custom resource handler to cleanup Karpenter resources before stack deletion.
@@ -117,8 +154,10 @@ def handler(event, context):
     2. Waits for instances to terminate
     3. Removes instance profiles from the KarpenterNodeRole
     4. Deletes the instance profiles
+    5. Deletes network interfaces left behind by terminated nodes
     
-    This allows CloudFormation to delete the KarpenterNodeRole IAM role.
+    This allows CloudFormation to delete the KarpenterNodeRole IAM role and the VPC.
+    The CDK provider framework sends the response to CloudFormation.
     """
     request_type = event['RequestType']
     cluster_name = event['ResourceProperties']['ClusterName']
@@ -131,46 +170,14 @@ def handler(event, context):
     
     # Only run cleanup on delete
     if request_type != 'Delete':
-        return send_response(event, context, 'SUCCESS', {'Message': 'No cleanup needed'})
+        return {}
     
-    try:
-        # Step 1: Terminate any running Karpenter-managed EC2 instances and wait
-        logger.info("Step 1: Terminating and waiting for Karpenter-managed EC2 instances...")
-        wait_for_karpenter_nodes_terminated(cluster_name, region, timeout=300)
-        
-        # Step 2: Clean up instance profiles
-        logger.info("Step 2: Cleaning up Karpenter instance profiles...")
-        cleanup_instance_profiles(cluster_name, region, max_retries=5)
-        
-        logger.info("Cleanup completed successfully")
-        return send_response(event, context, 'SUCCESS', {'Message': 'Karpenter resources cleaned up successfully'})
-        
-    except Exception as e:
-        logger.error(f"Unexpected error: {str(e)}")
-        # Still return success to allow stack deletion to continue
-        return send_response(event, context, 'SUCCESS', {'Message': f'Cleanup attempted with errors: {str(e)}'})
-
-
-def send_response(event, context, status, data):
-    """Send response to CloudFormation"""
-    import urllib3
+    # A failed step must not skip the next ones or stop the stack deletion
+    for step in (wait_for_karpenter_nodes_terminated, cleanup_instance_profiles, cleanup_network_interfaces):
+        logger.info(f"Running {step.__name__}...")
+        try:
+            step(cluster_name, region)
+        except Exception as e:
+            logger.error(f"{step.__name__} failed: {str(e)}")
     
-    response_body = json.dumps({
-        'Status': status,
-        'Reason': f'See CloudWatch Logs: {context.log_group_name}',
-        'PhysicalResourceId': event.get('PhysicalResourceId', context.log_stream_name),
-        'StackId': event['StackId'],
-        'RequestId': event['RequestId'],
-        'LogicalResourceId': event['LogicalResourceId'],
-        'Data': data
-    })
-    
-    http = urllib3.PoolManager()
-    http.request(
-        'PUT',
-        event['ResponseURL'],
-        body=response_body,
-        headers={'Content-Type': 'application/json'}
-    )
-    
-    return {'Status': status}
+    return {}

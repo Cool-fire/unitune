@@ -55,8 +55,9 @@ clean:
 	@echo "🧹 Cleaned"
 
 # Run tests
-test:
+test: prepare-embed
 	@cd unitune-cli && go test ./...
+	@python3 unitune-infra/test/karpenter_cleanup_test.py
 
 # Install locally
 install: build

@@ -10,14 +10,15 @@ import {
   EndpointAccess,
   IdentityType,
   KubernetesVersion,
+  Nodegroup,
   NodegroupAmiType,
   TaintEffect,
 } from 'aws-cdk-lib/aws-eks';
-import { KubectlV31Layer } from '@aws-cdk/lambda-layer-kubectl-v31';
+import { KubectlV36Layer } from '@aws-cdk/lambda-layer-kubectl-v36';
 import { InstanceType, IVpc, SubnetType } from 'aws-cdk-lib/aws-ec2';
-import { Construct } from 'constructs/lib/construct';
+import { Construct } from 'constructs';
 import {
-  ArnPrincipal,
+  AccountRootPrincipal,
   Effect,
   ManagedPolicy,
   PolicyStatement,
@@ -38,16 +39,18 @@ export interface EksStackProps extends cdk.StackProps {
 export class EksStack extends cdk.Stack {
   public cluster: Cluster;
   private clusterName: string;
+  private nodegroup: Nodegroup;
 
   constructor(scope: Construct, id: string, props: EksStackProps) {
     super(scope, id, props);
     this.cluster = this.createCluster(props);
-    this.installEksAddons(this.cluster);
+    const addons = this.installEksAddons(this.cluster);
     this.configureBuildResources(this.cluster);
 
-    // Create cleanup resource - this will run before Karpenter resources are deleted
+    // Removes what Karpenter leaves behind when the stack is deleted
     const karpenterCleanup = new KarpenterCleanup(this, 'KarpenterCleanup', {
-      clusterName: this.clusterName,
+      // The cluster's own attribute, so the cluster is deleted after the cleanup has run
+      clusterName: this.cluster.clusterName,
     });
 
     // Create Karpenter
@@ -56,12 +59,15 @@ export class EksStack extends cdk.Stack {
       cluster: this.cluster,
     });
 
-    // REVERSE the dependency: cleanup depends on Karpenter
-    // This ensures that during deletion:
-    // 1. Cleanup custom resource is deleted first (triggering the delete handler)
-    // 2. Cleanup Lambda runs and removes Karpenter resources
-    // 3. Then Karpenter resources can be safely deleted
+    // Deletion runs in reverse: Karpenter's charts, then the cleanup, then Karpenter's IAM roles and queue
     karpenterCleanup.customResource.node.addDependency(karpenter);
+    karpenter.chart.node.addDependency(karpenterCleanup.customResource);
+
+    // Nodes can leave network interfaces behind, so the cleanup must run after they are deleted
+    this.nodegroup.node.addDependency(karpenterCleanup.customResource);
+
+    // Karpenter runs on these nodes and needs networking and DNS, both to start and to clean up
+    karpenter.chart.node.addDependency(this.nodegroup, ...addons);
   }
 
   private createCluster(props: EksStackProps): Cluster {
@@ -69,8 +75,8 @@ export class EksStack extends cdk.Stack {
 
     const cluster = new Cluster(this, this.clusterName, {
       clusterName: this.clusterName,
-      version: KubernetesVersion.V1_31,
-      kubectlLayer: new KubectlV31Layer(this, `${this.clusterName}-kubectl-layer`),
+      version: KubernetesVersion.V1_36,
+      kubectlLayer: new KubectlV36Layer(this, `${this.clusterName}-kubectl-layer`),
       vpc: props.vpc,
       vpcSubnets: [
         {
@@ -120,7 +126,7 @@ export class EksStack extends cdk.Stack {
       cdk.Tags.of(subnet).add('karpenter.sh/discovery', this.clusterName);
     });
 
-    cluster.addNodegroupCapacity('default-node-group', {
+    this.nodegroup = cluster.addNodegroupCapacity('default-node-group', {
       instanceTypes: [new InstanceType('m5.large')],
       minSize: 1,
       maxSize: 10,
@@ -142,7 +148,8 @@ export class EksStack extends cdk.Stack {
     // Create a dedicated role for cluster admin access
     const clusterAdminRole = new Role(this, 'ClusterAdminRole', {
       roleName: `${this.clusterName}-admin`,
-      assumedBy: new ArnPrincipal(`arn:aws:iam::${this.account}:user/unitune`),
+      // Anyone in this account whose IAM policy allows sts:AssumeRole on this role
+      assumedBy: new AccountRootPrincipal(),
     });
 
     // Grant the role cluster admin access via Access Entry
@@ -155,7 +162,7 @@ export class EksStack extends cdk.Stack {
     return cluster;
   }
 
-  private installEksAddons(cluster: Cluster): void {
+  private installEksAddons(cluster: Cluster): CfnAddon[] {
     const coreDnsAddon = new CfnAddon(this, 'CoreDNSAddon', {
       addonName: 'coredns',
       clusterName: cluster.clusterName,
@@ -224,6 +231,8 @@ export class EksStack extends cdk.Stack {
     //   clusterName: cluster.clusterName,
     //   resolveConflicts: 'OVERWRITE',
     // });
+
+    return [coreDnsAddon, kubeProxyAddon, vpcAddon];
   }
 
   /**
@@ -274,14 +283,8 @@ export class EksStack extends cdk.Stack {
     // Grant minimal S3 read access to contexts/*
     contextBucket.grantRead(builderServiceAccount, 'contexts/*');
 
-    // Grant ECR push/pull and auth token
+    // Grant ECR push/pull (includes the auth token)
     repository.grantPullPush(builderServiceAccount);
-    builderServiceAccount.addToPrincipalPolicy(
-      new PolicyStatement({
-        actions: ['ecr:GetAuthorizationToken'],
-        resources: ['*'],
-      }),
-    );
 
     new cdk.CfnOutput(this, 'UnituneBuildContextBucketName', {
       value: contextBucket.bucketName,
