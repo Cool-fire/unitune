@@ -144,14 +144,14 @@ func TestResolveRejects(t *testing.T) {
 
 func TestBuildContextKeepsDockerfile(t *testing.T) {
 	dir := t.TempDir()
-	for name, content := range map[string]string{".dockerignore": "*\n!app.py", "app.py": "", "secret": "", "docker/Dockerfile": "FROM alpine"} {
+	for name, content := range map[string]string{".dockerignore": "*\n!app.py", "app.py": "", "docker/Dockerfilep": "secret", "docker/Dockerfile[prod]": "FROM alpine"} {
 		path := filepath.Join(dir, name)
 		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(content), 0o644)); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	archive, err := CreateBuildContext(dir, "docker/Dockerfile")
+	archive, err := CreateBuildContext(dir, "docker/Dockerfile[prod]")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestBuildContextKeepsDockerfile(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	if want := []string{".dockerignore", "app.py", "docker/Dockerfile"}; !slices.Equal(got, want) {
+	if want := []string{".dockerignore", "app.py", "docker/Dockerfile[prod]"}; !slices.Equal(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }

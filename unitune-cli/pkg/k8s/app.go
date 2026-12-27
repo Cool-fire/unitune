@@ -82,6 +82,8 @@ func (c *K8sClient) PrepareApp(ctx context.Context, out io.Writer, params AppPar
 
 // ensureAppAddress gives apps public addresses under the load balancer's IP, unless that is already set up.
 // sslip.io is a public DNS service that turns "anything.1.2.3.4.sslip.io" into 1.2.3.4.
+// shortcut: a replaced load balancer keeps the old address, as DNS also leaves out IPs that are only briefly down.
+// Update it here once something replaces the load balancer.
 func (c *K8sClient) ensureAppAddress(ctx context.Context, out io.Writer) error {
 	servings := c.dynamic.Resource(knativeServingGVR).Namespace(knativeNamespace)
 	serving, err := servings.Get(ctx, knativeNamespace, metav1.GetOptions{})

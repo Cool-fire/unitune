@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	archive "github.com/moby/go-archive"
 	"github.com/moby/patternmatcher/ignorefile"
@@ -14,6 +15,9 @@ const (
 	Dockerignore = ".dockerignore"
 )
 
+// escapePattern makes a path match only itself in a .dockerignore pattern
+var escapePattern = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`)
+
 // CreateBuildContext archives contextDir. dockerfile is a path inside it.
 func CreateBuildContext(contextDir, dockerfile string) (io.ReadCloser, error) {
 	excludes, err := readDockerignore(contextDir)
@@ -23,7 +27,7 @@ func CreateBuildContext(contextDir, dockerfile string) (io.ReadCloser, error) {
 
 	// The build needs these two even if a pattern such as "*" excludes them
 	if len(excludes) > 0 {
-		excludes = append(excludes, "!"+dockerfile, "!"+Dockerignore)
+		excludes = append(excludes, "!"+escapePattern.Replace(dockerfile), "!"+Dockerignore)
 	}
 
 	tarOptions := &archive.TarOptions{
