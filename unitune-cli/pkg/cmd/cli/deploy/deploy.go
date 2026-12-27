@@ -86,12 +86,12 @@ func (o *DeployOptions) Run(cmd *cobra.Command, args []string) error {
 		Port:        o.App.Port,
 		Readiness:   o.App.Readiness,
 	}
-	fmt.Printf("🏷️  App: %s (port %d)\n", app.Name, app.Port)
 
 	if o.DryRun {
 		return printYAML(build, app)
 	}
 
+	fmt.Printf("🏷️  App: %s (port %d)\n", app.Name, app.Port)
 	client, err := connectToCluster(cfg, accountID)
 	if err != nil {
 		return err
@@ -194,9 +194,7 @@ func getS3BucketName(accountID, region string) (string, error) {
 		return "", fmt.Errorf("AWS region not configured")
 	}
 
-	bucketName := fmt.Sprintf("unitune-buildctx-%s-%s", accountID, region)
-	fmt.Printf("📦 Using S3 bucket: %s\n", bucketName)
-	return bucketName, nil
+	return fmt.Sprintf("unitune-buildctx-%s-%s", accountID, region), nil
 }
 
 func uploadBuildContext(ctx context.Context, s3Service *aws.S3Service, contextDir string, build k8s.BuildKitJobParams) error {

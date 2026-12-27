@@ -92,7 +92,13 @@ func (s *AppSettings) resolvePaths() (string, error) {
 	if err != nil || !filepath.IsLocal(relative) {
 		return "", fmt.Errorf("the Dockerfile %s must be inside the build context %s", dockerfile, contextDir)
 	}
-	content, err := os.ReadFile(dockerfile)
+	// A link that leaves the build context would not work in the cluster, and root does not follow it
+	root, err := os.OpenRoot(contextDir)
+	if err != nil {
+		return "", fmt.Errorf("failed to open the build context: %w", err)
+	}
+	defer root.Close()
+	content, err := root.ReadFile(relative)
 	if err != nil {
 		return "", fmt.Errorf("failed to read Dockerfile: %w", err)
 	}

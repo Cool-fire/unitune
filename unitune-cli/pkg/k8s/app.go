@@ -183,7 +183,7 @@ func (c *K8sClient) applyApp(ctx context.Context, params AppParams, dryRun ...st
 		Apply(ctx, params.Name, &app, metav1.ApplyOptions{FieldManager: fieldManager, Force: true, DryRun: dryRun})
 }
 
-// waitForApp waits until Knative reports the given generation of the app, or a newer one, as ready or failed.
+// waitForApp waits until Knative reports the given generation of the app as ready or failed.
 // It returns the app as last seen, or nil, also with an error.
 func (c *K8sClient) waitForApp(ctx context.Context, params AppParams, generation int64) (*unstructured.Unstructured, error) {
 	ticker := time.NewTicker(appCheckInterval)
@@ -219,7 +219,10 @@ func (c *K8sClient) waitForApp(ctx context.Context, params AppParams, generation
 			message = "still starting"
 		}
 		observed, _, _ := unstructured.NestedInt64(app.Object, "status", "observedGeneration")
-		if observed >= generation && status != "True" {
+		if observed > generation {
+			return nil, errors.New("it was replaced by a newer deploy or change")
+		}
+		if observed == generation && status != "True" {
 			// Knative only notices a crashing app after several minutes.
 			// The crash can also be of the previous version, until the new one shows up in the status.
 			if err := c.crashError(ctx, app); err != nil {
@@ -227,7 +230,7 @@ func (c *K8sClient) waitForApp(ctx context.Context, params AppParams, generation
 			}
 		}
 		switch {
-		case observed < generation: // still the status of the previous version
+		case observed != generation: // still the status of the previous version
 			failedSince = time.Time{}
 		case status == "True":
 			return app, nil

@@ -66,6 +66,9 @@ func TestAppName(t *testing.T) {
 func resolveIn(t *testing.T, files map[string]string, args ...string) (AppSettings, error) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "my-app")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for name, content := range files {
 		path := filepath.Join(dir, name)
 		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(content), 0o644)); err != nil {
@@ -142,6 +145,28 @@ func TestResolveRejects(t *testing.T) {
 	}
 }
 
+func TestResolveSymlinks(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "Dockerfile")
+	app := filepath.Join(t.TempDir(), "app")
+	link := filepath.Join(t.TempDir(), "my-link")
+	if err := errors.Join(
+		os.WriteFile(outside, []byte("FROM alpine"), 0o644),
+		os.Mkdir(app, 0o755),
+		os.WriteFile(filepath.Join(app, "Dockerfile"), []byte("FROM alpine"), 0o644),
+		os.Symlink(outside, filepath.Join(app, "Dockerfile.outside")),
+		os.Symlink(app, link),
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := resolveIn(t, nil, "--build-context", link); err != nil || got.Name != "my-link" {
+		t.Errorf("linked build context: got %+v, %v", got, err)
+	}
+	if got, err := resolveIn(t, nil, "--build-context", link, "--dockerfile", filepath.Join(link, "Dockerfile.outside")); err == nil {
+		t.Errorf("a Dockerfile that links outside the build context was accepted: %+v", got)
+	}
+}
+
 func TestBuildContextKeepsDockerfile(t *testing.T) {
 	dir := t.TempDir()
 	for name, content := range map[string]string{".dockerignore": "*\n!app.py", "app.py": "", "docker/Dockerfilep": "secret", "docker/Dockerfile[prod]": "FROM alpine"} {
@@ -151,7 +176,12 @@ func TestBuildContextKeepsDockerfile(t *testing.T) {
 		}
 	}
 
-	archive, err := CreateBuildContext(dir, "docker/Dockerfile[prod]")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+
+	archive, err := CreateBuildContext(link, "docker/Dockerfile[prod]")
 	if err != nil {
 		t.Fatal(err)
 	}

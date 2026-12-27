@@ -104,7 +104,7 @@ func TestDeployApp(t *testing.T) {
 		"keeps crashing":               {statuses: []any{starting}, restarts: 3, wantErr: "exit code 137", wantOut: "fake logs"},
 		"restarted once":               {statuses: []any{starting, ready}, restarts: 1},
 		"crashes, then works":          {statuses: []any{starting, ready}, restarts: 3},
-		"a newer deploy took over":     {statuses: []any{appStatus(3, "True", "", "app-2")}},
+		"a newer deploy took over":     {statuses: []any{starting, appStatus(3, "True", "", "app-2")}, wantErr: "replaced by a newer"},
 		"never ready":                  {statuses: []any{starting}, wantErr: "still pulling"},
 	} {
 		t.Run(name, func(t *testing.T) {

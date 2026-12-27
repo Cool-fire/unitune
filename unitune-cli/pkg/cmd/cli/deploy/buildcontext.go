@@ -20,6 +20,11 @@ var escapePattern = strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\
 
 // CreateBuildContext archives contextDir. dockerfile is a path inside it.
 func CreateBuildContext(contextDir, dockerfile string) (io.ReadCloser, error) {
+	// The archive of a link would hold only the link itself
+	contextDir, err := filepath.EvalSymlinks(contextDir)
+	if err != nil {
+		return nil, err
+	}
 	excludes, err := readDockerignore(contextDir)
 	if err != nil {
 		return nil, err
