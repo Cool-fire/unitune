@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/Cool-fire/unitune/pkg/aws"
@@ -21,6 +19,7 @@ import (
 const (
 	defaultClusterName       = "unitune-cluster"
 	defaultNamespace         = "unitune-build"
+	appNamespace             = "unitune-apps"
 	defaultServiceAccount    = "unitune-builder"
 	defaultInitContainerName = "aws-setup"
 	defaultMainContainerName = "buildkit"
@@ -30,15 +29,15 @@ const (
 
 // BuilderConfig holds configuration for the container build process
 type BuilderConfig struct {
-	AWSConfig  awsclient.Config
 	AccountID  string
+	Region     string
 	BuildID    string
 	S3Bucket   string
 	S3Key      string
 	ContextDir string
+	Dockerfile string
 	ImageName  string
 	Timeout    time.Duration
-	DryRun     bool
 }
 
 var invalidTagChars = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
@@ -60,100 +59,67 @@ func imageTag(contextDir, buildID string) (string, error) {
 	return name + "-" + buildID, nil
 }
 
-// BuildContainer orchestrates the container build process using BuildKit on EKS
-func BuildContainer(cfg BuilderConfig) error {
+// buildJobParams returns the settings of the Kubernetes job that builds and pushes the image
+func buildJobParams(cfg BuilderConfig) (k8s.BuildKitJobParams, error) {
 	tag, err := imageTag(cfg.ContextDir, cfg.BuildID)
 	if err != nil {
-		return err
+		return k8s.BuildKitJobParams{}, err
 	}
 
-	// Prepare job parameters
 	// Use the configured ECR repository (default: unitune) with the directory name and build ID as tag
-	params := k8s.BuildKitJobParams{
+	return k8s.BuildKitJobParams{
 		JobName:            fmt.Sprintf("unitune-build-%s", cfg.BuildID),
 		Namespace:          defaultNamespace,
 		BuildID:            cfg.BuildID,
 		ServiceAccountName: defaultServiceAccount,
 		S3Bucket:           cfg.S3Bucket,
 		S3Key:              cfg.S3Key,
-		ECRRegistry:        fmt.Sprintf("%s.dkr.ecr.%s.amazonaws.com", cfg.AccountID, cfg.AWSConfig.Region),
+		ECRRegistry:        fmt.Sprintf("%s.dkr.ecr.%s.amazonaws.com", cfg.AccountID, cfg.Region),
 		ImageName:          cfg.ImageName,
 		ImageTag:           tag,
-		AWSRegion:          cfg.AWSConfig.Region,
+		Dockerfile:         cfg.Dockerfile,
+		AWSRegion:          cfg.Region,
 		TimeoutSeconds:     int64(cfg.Timeout.Seconds()),
-	}
+	}, nil
+}
 
-	// Dry run mode - just print the rendered YAML
-	if cfg.DryRun {
-		return printJobYAML(params)
-	}
-
-	// Create the BuildJob on EKS
-	buildJob, err := createBuildJob(cfg.AWSConfig, cfg.AccountID, params)
+// buildContainer builds and pushes the image with BuildKit on EKS.
+// If ctx ends or the build takes longer than timeout, the build in the cluster stops as well.
+func buildContainer(ctx context.Context, client *k8s.K8sClient, params k8s.BuildKitJobParams, timeout time.Duration) error {
+	job, err := k8s.RenderBuildKitJob(params)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to render build job: %w", err)
 	}
+	buildJob := k8s.NewBuildJob(k8s.BuildJobConfig{
+		JobName:           params.JobName,
+		InitContainerName: defaultInitContainerName,
+		MainContainerName: defaultMainContainerName,
+		JobSpec:           job,
+	}, client)
 
-	// Ctrl+C or the timeout stops the build in the cluster as well
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	fmt.Printf("🚀 Creating build job: %s\n", params.JobName)
 	if err := buildJob.Run(ctx, os.Stdout); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return fmt.Errorf("build did not finish within %s (raise it with --timeout): %w", cfg.Timeout, err)
+			return fmt.Errorf("build did not finish within %s (raise it with --timeout): %w", timeout, err)
 		}
 		return fmt.Errorf("build failed: %w", err)
 	}
 
-	fmt.Printf("✅ Image pushed: %s/%s:%s\n", params.ECRRegistry, params.ImageName, params.ImageTag)
+	fmt.Printf("✅ Image pushed: %s\n", params.ImageURI())
 	return nil
 }
 
-// printJobYAML renders and prints the job YAML for dry-run mode
-func printJobYAML(params k8s.BuildKitJobParams) error {
-	yamlContent, err := k8s.RenderBuildKitJobYAML(params)
-	if err != nil {
-		return fmt.Errorf("failed to render job YAML: %w", err)
-	}
-
-	fmt.Println("---")
-	fmt.Println("# Dry run - BuildKit Job YAML:")
-	fmt.Println(yamlContent)
-	return nil
-}
-
-// createBuildJob connects to EKS and creates a BuildJob ready for submission
-func createBuildJob(awsCfg awsclient.Config, accountID string, params k8s.BuildKitJobParams) (*k8s.BuildJob, error) {
-	// Render job from template
-	job, err := k8s.RenderBuildKitJob(params)
-	if err != nil {
-		return nil, fmt.Errorf("failed to render build job: %w", err)
-	}
-
-	// Prepare job configuration
-	buildJobConfig := k8s.BuildJobConfig{
-		JobName:           params.JobName,
-		InitContainerName: defaultInitContainerName,
-		MainContainerName: defaultMainContainerName,
-		JobSpec:           job,
-	}
-
-	// Connect to EKS cluster
+// connectToCluster returns a client for the unitune EKS cluster
+func connectToCluster(awsCfg awsclient.Config, accountID string) (*k8s.K8sClient, error) {
 	fmt.Println("🔌 Connecting to EKS cluster...")
 	clusterAdminRoleArn := fmt.Sprintf("arn:aws:iam::%s:role/%s-admin", accountID, defaultClusterName)
 
-	eksService := aws.NewEksService(awsCfg)
-	if eksService == nil {
-		return nil, fmt.Errorf("failed to create EKS service")
-	}
-
-	k8sClient, err := eksService.NewK8sClientForEKS(defaultClusterName, clusterAdminRoleArn, defaultNamespace)
+	client, err := aws.NewEksService(awsCfg).NewK8sClientForEKS(defaultClusterName, clusterAdminRoleArn, defaultNamespace)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to EKS: %w", err)
 	}
-
-	return k8s.NewBuildJob(buildJobConfig, k8sClient), nil
+	return client, nil
 }

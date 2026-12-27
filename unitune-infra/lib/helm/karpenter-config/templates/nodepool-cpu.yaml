@@ -56,7 +56,6 @@ spec:
               'trn1',
               'g4dn',
               'g5',
-              'g5g',
               'g6',
               'g6e',
               't3',
@@ -67,6 +66,10 @@ spec:
               'p4d',
               'p5',
             ]
+        # Images are built and run on this pool, and an image only runs on the kind of CPU it was built on
+        - key: kubernetes.io/arch
+          operator: In
+          values: ['amd64']
         - key: karpenter.sh/capacity-type
           operator: In
           values: ['on-demand']

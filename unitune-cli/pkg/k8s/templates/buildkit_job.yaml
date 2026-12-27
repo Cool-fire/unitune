@@ -79,7 +79,9 @@ spec:
             privileged: true
           env:
             - name: IMAGE_URI
-              value: "{{ .ECRRegistry }}/{{ .ImageName }}:{{ .ImageTag }}"
+              value: "{{ .ImageURI }}"
+            - name: DOCKERFILE
+              value: {{ json .Dockerfile }}
             - name: DOCKER_CONFIG
               value: "/docker-config/.docker"
           volumeMounts:
@@ -99,6 +101,7 @@ spec:
                 --frontend dockerfile.v0 \
                 --local context=/build/src \
                 --local dockerfile=/build/src \
+                --opt filename="${DOCKERFILE}" \
                 --output type=image,name=${IMAGE_URI},push=true,compression=zstd,oci-mediatypes=true
           resources:
             requests:

@@ -24,8 +24,7 @@ func NewS3Service(cfg aws.Config) *S3Service {
 }
 
 // UploadToS3 uploads a reader to an S3 bucket with the given key
-func (s *S3Service) UploadToS3(bucketName string, key string, body io.Reader) error {
-	ctx := context.Background()
+func (s *S3Service) UploadToS3(ctx context.Context, bucketName string, key string, body io.Reader) error {
 	_, err := s.uploader.Upload(ctx, &s3.PutObjectInput{
 		Bucket: aws.String(bucketName),
 		Key:    aws.String(key),

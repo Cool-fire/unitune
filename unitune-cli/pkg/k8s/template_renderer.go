@@ -2,6 +2,7 @@ package k8s
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"text/template"
 
@@ -20,13 +21,19 @@ type BuildKitJobParams struct {
 	ECRRegistry        string // {accountId}.dkr.ecr.{region}.amazonaws.com
 	ImageName          string // Repository name from config
 	ImageTag           string // Set from context directory name
+	Dockerfile         string // Path inside the build context
 	AWSRegion          string // From AWS config
 	TimeoutSeconds     int64  // Kubernetes stops the build after this, even if the CLI is gone
 }
 
+// ImageURI is the full address the image is pushed to
+func (p BuildKitJobParams) ImageURI() string {
+	return fmt.Sprintf("%s/%s:%s", p.ECRRegistry, p.ImageName, p.ImageTag)
+}
+
 // RenderBuildKitJob renders the BuildKit job template with the given parameters
 func RenderBuildKitJob(params BuildKitJobParams) (*batchv1.Job, error) {
-	rendered, err := renderBuildKitJobBytes(params)
+	rendered, err := render("buildkit_job.yaml", params)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +48,7 @@ func RenderBuildKitJob(params BuildKitJobParams) (*batchv1.Job, error) {
 
 // RenderBuildKitJobYAML renders the BuildKit job template and returns the raw YAML string
 func RenderBuildKitJobYAML(params BuildKitJobParams) (string, error) {
-	rendered, err := renderBuildKitJobBytes(params)
+	rendered, err := render("buildkit_job.yaml", params)
 	if err != nil {
 		return "", err
 	}
@@ -49,22 +56,24 @@ func RenderBuildKitJobYAML(params BuildKitJobParams) (string, error) {
 	return string(rendered), nil
 }
 
-// renderBuildKitJobBytes renders the BuildKit job template and returns the bytes
-func renderBuildKitJobBytes(params BuildKitJobParams) ([]byte, error) {
-	templateContent, err := TemplatesFS.ReadFile("templates/buildkit_job.yaml")
-	if err != nil {
-		return nil, fmt.Errorf("failed to read buildkit job template: %w", err)
-	}
+// templateFuncs has json for values a user chose: JSON is valid YAML, whatever characters it holds
+var templateFuncs = template.FuncMap{
+	"json": func(v any) (string, error) {
+		b, err := json.Marshal(v)
+		return string(b), err
+	},
+}
 
-	tmpl, err := template.New("buildkit-job").Parse(string(templateContent))
+// render fills in one of the embedded templates
+func render(name string, params any) ([]byte, error) {
+	tmpl, err := template.New(name).Funcs(templateFuncs).ParseFS(TemplatesFS, "templates/"+name)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse buildkit job template: %w", err)
+		return nil, fmt.Errorf("failed to parse template %s: %w", name, err)
 	}
 
 	var rendered bytes.Buffer
 	if err := tmpl.Execute(&rendered, params); err != nil {
-		return nil, fmt.Errorf("failed to render buildkit job template: %w", err)
+		return nil, fmt.Errorf("failed to render template %s: %w", name, err)
 	}
-
 	return rendered.Bytes(), nil
 }

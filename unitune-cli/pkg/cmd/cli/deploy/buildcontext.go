@@ -14,18 +14,17 @@ const (
 	Dockerignore = ".dockerignore"
 )
 
-func CreateBuildContext(contextDir string, dockerfile *string) (io.ReadCloser, error) {
-	df := Dockerfile
-	if dockerfile != nil {
-		df = *dockerfile
-	}
-
+// CreateBuildContext archives contextDir. dockerfile is a path inside it.
+func CreateBuildContext(contextDir, dockerfile string) (io.ReadCloser, error) {
 	excludes, err := readDockerignore(contextDir)
 	if err != nil {
 		return nil, err
 	}
 
-	excludes = trimBuildFilesFromExcludes(excludes, df)
+	// The build needs these two even if a pattern such as "*" excludes them
+	if len(excludes) > 0 {
+		excludes = append(excludes, "!"+dockerfile, "!"+Dockerignore)
+	}
 
 	tarOptions := &archive.TarOptions{
 		ExcludePatterns: excludes,
@@ -47,24 +46,4 @@ func readDockerignore(contextDir string) ([]string, error) {
 	defer f.Close()
 
 	return ignorefile.ReadAll(f)
-}
-
-func trimBuildFilesFromExcludes(excludes []string, dockerfile string) []string {
-	if len(excludes) == 0 {
-		return excludes
-	}
-
-	keepFiles := map[string]bool{
-		dockerfile:   true,
-		Dockerignore: true,
-	}
-
-	var filtered []string
-	for _, pattern := range excludes {
-		if !keepFiles[pattern] {
-			filtered = append(filtered, pattern)
-		}
-	}
-
-	return filtered
 }
