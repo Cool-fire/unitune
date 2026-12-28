@@ -1,0 +1,27 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: "{{ .Name }}"
+  namespace: "{{ .Namespace }}"
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/min-scale: "{{ .MinScale }}"
+        autoscaling.knative.dev/max-scale: "{{ .MaxScale }}"
+    spec:
+      containerConcurrency: {{ .Concurrency }}
+      containers:
+        - image: "{{ .Image }}"
+          ports:
+            - containerPort: {{ .Port }}
+          resources:
+            # No CPU limit, so an app can start faster on CPU that nobody else is using
+            requests:
+              cpu: "{{ .CPU }}m"
+              memory: "{{ .Memory }}Mi"
+            limits:
+              memory: "{{ .Memory }}Mi"
+          {{- if .Readiness }}
+          readinessProbe: {{ json .Readiness }}
+          {{- end }}

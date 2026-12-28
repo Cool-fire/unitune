@@ -29,6 +29,7 @@ import { Repository } from 'aws-cdk-lib/aws-ecr';
 import { BlockPublicAccess, Bucket, BucketEncryption } from 'aws-cdk-lib/aws-s3';
 import { Karpenter } from '../constructs/k8s/karpenter';
 import { KarpenterCleanup } from '../constructs/k8s/karpenter-cleanup';
+import { Knative } from '../constructs/k8s/knative';
 import { AwsCustomResource, AwsCustomResourcePolicy, PhysicalResourceId } from 'aws-cdk-lib/custom-resources';
 
 export interface EksStackProps extends cdk.StackProps {
@@ -45,7 +46,7 @@ export class EksStack extends cdk.Stack {
     super(scope, id, props);
     this.cluster = this.createCluster(props);
     const addons = this.installEksAddons(this.cluster);
-    this.configureBuildResources(this.cluster);
+    const repository = this.configureBuildResources(this.cluster);
 
     // Removes what Karpenter leaves behind when the stack is deleted
     const karpenterCleanup = new KarpenterCleanup(this, 'KarpenterCleanup', {
@@ -68,6 +69,17 @@ export class EksStack extends cdk.Stack {
 
     // Karpenter runs on these nodes and needs networking and DNS, both to start and to clean up
     karpenter.chart.node.addDependency(this.nodegroup, ...addons);
+
+    // Runs the deployed apps and routes requests to them
+    const knative = new Knative(this, 'Knative', {
+      cluster: this.cluster,
+      nodegroup: this.nodegroup,
+      imageRegistry: repository.registryUri,
+    });
+
+    // Not alongside Karpenter: a new AWS account runs only 10 Lambda functions at once, and each chart or manifest uses 2.
+    // On deletion, Knative and its load balancer are gone before the nodes are.
+    knative.node.addDependency(karpenter);
   }
 
   private createCluster(props: EksStackProps): Cluster {
@@ -242,7 +254,7 @@ export class EksStack extends cdk.Stack {
    *  - builder namespace + service account using Pod Identity with scoped perms
    *  - stack outputs for the CLI to discover
    */
-  private configureBuildResources(cluster: Cluster): void {
+  private configureBuildResources(cluster: Cluster): Repository {
     // S3 bucket – leave bucketName undefined so CFN generates a unique name
     const contextBucket = new Bucket(this, 'UnituneBuildContextBucket', {
       bucketName: `unitune-buildctx-${cdk.Aws.ACCOUNT_ID}-${cdk.Aws.REGION}`,
@@ -268,7 +280,7 @@ export class EksStack extends cdk.Stack {
 
     // Namespace + Service Account for privileged BuildKit Jobs
     const buildNamespace = 'unitune-build';
-    cluster.addManifest('UnituneBuildNamespace', {
+    const namespaceManifest = cluster.addManifest('UnituneBuildNamespace', {
       apiVersion: 'v1',
       kind: 'Namespace',
       metadata: { name: buildNamespace },
@@ -279,6 +291,7 @@ export class EksStack extends cdk.Stack {
       name: 'unitune-builder',
       identityType: IdentityType.POD_IDENTITY,
     });
+    builderServiceAccount.node.addDependency(namespaceManifest);
 
     // Grant minimal S3 read access to contexts/*
     contextBucket.grantRead(builderServiceAccount, 'contexts/*');
@@ -301,5 +314,7 @@ export class EksStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'UnituneBuilderServiceAccount', {
       value: builderServiceAccount.serviceAccountName,
     });
+
+    return repository;
   }
 }
