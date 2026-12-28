@@ -77,8 +77,9 @@ export class EksStack extends cdk.Stack {
       imageRegistry: repository.registryUri,
     });
 
-    // Same as Karpenter. On deletion, Knative and its load balancer are gone before the nodes are.
-    knative.node.addDependency(this.nodegroup, ...addons);
+    // Not alongside Karpenter: a new AWS account runs only 10 Lambda functions at once, and each chart or manifest uses 2.
+    // On deletion, Knative and its load balancer are gone before the nodes are.
+    knative.node.addDependency(karpenter);
   }
 
   private createCluster(props: EksStackProps): Cluster {
@@ -279,7 +280,7 @@ export class EksStack extends cdk.Stack {
 
     // Namespace + Service Account for privileged BuildKit Jobs
     const buildNamespace = 'unitune-build';
-    cluster.addManifest('UnituneBuildNamespace', {
+    const namespaceManifest = cluster.addManifest('UnituneBuildNamespace', {
       apiVersion: 'v1',
       kind: 'Namespace',
       metadata: { name: buildNamespace },
@@ -290,6 +291,7 @@ export class EksStack extends cdk.Stack {
       name: 'unitune-builder',
       identityType: IdentityType.POD_IDENTITY,
     });
+    builderServiceAccount.node.addDependency(namespaceManifest);
 
     // Grant minimal S3 read access to contexts/*
     contextBucket.grantRead(builderServiceAccount, 'contexts/*');
