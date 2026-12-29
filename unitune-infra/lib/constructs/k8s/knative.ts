@@ -85,8 +85,11 @@ export class Knative extends Construct {
                 // An app that waits for Karpenter to add a machine has not failed
                 'pod-is-always-schedulable': 'true',
               },
-              // Lets an app choose its type of GPU. Turning this off again would break the apps that use it
-              features: { 'kubernetes.podspec-nodeselector': 'enabled' },
+              // Lets an app choose its type of GPU and Nydus. Turning these off again would break the apps that use them
+              features: {
+                'kubernetes.podspec-nodeselector': 'enabled',
+                'kubernetes.podspec-runtimeclassname': 'enabled',
+              },
             },
             services: [
               {

@@ -21,6 +21,133 @@ spec:
         deleteOnTermination: true
   # Images and pod storage go on the machine's own fast disk, which is included in the price
   instanceStorePolicy: RAID0
+  # Adds the runtime "nydus", for images that are fetched while the app already runs. Only pods with the
+  # RuntimeClass below use it. The script runs before containerd and the kubelet start.
+  userData: |
+    MIME-Version: 1.0
+    Content-Type: multipart/mixed; boundary="//"
+
+    --//
+    Content-Type: application/node.eks.aws
+
+    apiVersion: node.eks.aws/v1alpha1
+    kind: NodeConfig
+    spec:
+      containerd:
+        config: |
+          # Keep the downloaded layers, so apps with and without Nydus can share images such as Knative's
+          [plugins.'io.containerd.cri.v1.images']
+          discard_unpacked_layers = false
+          disable_snapshot_annotations = false
+
+          # Lets the kubelet find the disk of Nydus images. Without it, it stops watching for a full disk.
+          [plugins.'io.containerd.cri.v1.images'.runtime_platforms.nydus]
+          snapshotter = "nydus"
+
+          # The same as the machine's default runtime, which gives containers their GPU
+          [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.nydus]
+          runtime_type = "io.containerd.runc.v2"
+          base_runtime_spec = "/etc/containerd/base-runtime-spec.json"
+          snapshotter = "nydus"
+
+          [plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.nydus.options]
+          BinaryName = "/usr/bin/nvidia-container-runtime"
+          SystemdCgroup = true
+
+          [proxy_plugins.nydus]
+          type = "snapshot"
+          address = "/run/containerd-nydus/containerd-nydus-grpc.sock"
+    --//
+    Content-Type: text/x-shellscript; charset="us-ascii"
+
+    #!/bin/bash
+    # Without Nydus, apps would wait here for nothing. Karpenter replaces a machine that turns itself off.
+    trap '[ $? -eq 0 ] || { echo "Could not install Nydus, turning off"; poweroff; }' EXIT
+    set -eo pipefail
+
+    cd "$(mktemp -d)"
+    curl -fsSL --retry 10 --retry-all-errors --retry-max-time 300 --connect-timeout 10 \
+      -o nydus.tgz https://github.com/dragonflyoss/nydus/releases/download/v2.4.7/nydus-static-v2.4.7-linux-amd64.tgz \
+      -o snapshotter.tgz https://github.com/containerd/nydus-snapshotter/releases/download/v0.16.2/nydus-snapshotter-v0.16.2-linux-amd64.tar.gz
+    sha256sum -c <<EOF
+    45cc550c7ed3eb235a1063b25b36e820a5578b3c5875f58a47b4feab74bde1d9  nydus.tgz
+    e859e95f0432c970a41a29237abefb92bfb73cdc5ef5c54430610a81b21cc03c  snapshotter.tgz
+    EOF
+    tar -xzf nydus.tgz --no-same-owner --strip-components=1 -C /usr/local/bin nydus-static/nydusd nydus-static/nydus-image
+    tar -xzf snapshotter.tgz --no-same-owner --strip-components=1 -C /usr/local/bin bin/containerd-nydus-grpc
+
+    mkdir -p /etc/nydus /etc/systemd/system/containerd.service.d
+    # A login to ECR lasts 12 hours, but an app can read a new part of its image at any time.
+    # So all logins are renewed, with the machine's own role, through the program that the kubelet uses as well.
+    cat > /etc/nydus/config.toml <<EOF
+    version = 1
+    # On the machine's own fast disk, like the rest of this folder
+    root = "/var/lib/containerd/io.containerd.snapshotter.v1.nydus"
+    daemon_mode = "dedicated"
+
+    [daemon]
+    nydusd_config = "/etc/nydus/nydusd.json"
+    # An app keeps its files when the program that fetches them crashes
+    recover_policy = "failover"
+
+    [log]
+    log_to_stdout = true
+
+    [remote.auth]
+    enable_kubelet_credential_providers = true
+    credential_provider_config = "/etc/eks/image-credential-provider/config.json"
+    credential_provider_bin_dir = "/etc/nydus"
+    credential_renewal_interval = "10m"
+    EOF
+    # After a crash, nydusd is back at its first login. It only gets a login that differs from the last one,
+    # so ask ECR for a new one every time.
+    cat > /etc/nydus/ecr-credential-provider <<'EOF'
+    #!/bin/bash
+    set -o pipefail
+    /etc/eks/image-credential-provider/ecr-credential-provider "$@" | sed 's/"cacheDuration":"[^"]*"/"cacheDuration":"0s"/'
+    EOF
+    chmod +x /etc/nydus/ecr-credential-provider
+    # prefetch_all also fetches what the app has not read yet
+    cat > /etc/nydus/nydusd.json <<EOF
+    {
+      "device": {
+        "backend": {"type": "registry", "config": {"timeout": 5, "connect_timeout": 5, "retry_limit": 2}},
+        "cache": {"type": "blobcache"}
+      },
+      "mode": "direct",
+      "enable_xattr": true,
+      "amplify_io": 1048576,
+      "fs_prefetch": {"enable": true, "prefetch_all": true, "threads_count": 8, "merging_size": 1048576}
+    }
+    EOF
+    cat > /etc/systemd/system/nydus-snapshotter.service <<EOF
+    [Unit]
+    Description=Nydus snapshotter
+    Before=containerd.service
+
+    [Service]
+    Type=notify
+    ExecStart=/usr/local/bin/containerd-nydus-grpc --config /etc/nydus/config.toml
+    Restart=always
+    RestartSec=1
+    # Apps keep reading their files while this restarts
+    KillMode=process
+    OOMScoreAdjust=-999
+    EOF
+    # containerd starts it, which is after its folder has moved to the fast disk
+    cat > /etc/systemd/system/containerd.service.d/20-nydus.conf <<EOF
+    [Unit]
+    Requires=nydus-snapshotter.service
+    After=nydus-snapshotter.service
+    EOF
+    systemctl daemon-reload
+    --//--
+---
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: nydus
+handler: nydus
 ---
 apiVersion: karpenter.sh/v1
 kind: NodePool

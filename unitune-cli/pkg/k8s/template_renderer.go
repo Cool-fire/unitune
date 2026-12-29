@@ -25,6 +25,7 @@ type BuildKitJobParams struct {
 	AWSRegion          string // From AWS config
 	TimeoutSeconds     int64  // Kubernetes stops the build after this, even if the CLI is gone
 	Secrets            []string
+	Nydus              bool // Makes the kind of image that AppParams.Nydus needs
 }
 
 // ImageURI is the full address the image is pushed to

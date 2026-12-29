@@ -35,6 +35,7 @@ type AppSettings struct {
 	Concurrency  int           `json:"concurrency"`
 	GPUs         int           `json:"gpus"`
 	GPUType      string        `json:"gpu_type"` // lower case after resolve
+	Nydus        *bool         `json:"nydus"`    // not nil after resolve
 	Port         int           `json:"port"`
 	Dockerfile   string        `json:"dockerfile"`
 	BuildContext string        `json:"build_context"`
@@ -86,6 +87,9 @@ func (s *AppSettings) resolve(configFile string) error {
 	}
 	if s.GPUType = strings.ToLower(s.GPUType); s.GPUType == "" && s.GPUs > 0 {
 		s.GPUType = gpuTypes[0]
+	}
+	if s.Nydus == nil {
+		s.Nydus = new(s.GPUs > 0)
 	}
 	return s.validate()
 }
@@ -152,6 +156,8 @@ func (s *AppSettings) validate() error {
 		return errors.New("gpu-type needs gpus: add --gpus 1")
 	case s.GPUs > 0 && !slices.Contains(gpuTypes, s.GPUType):
 		return fmt.Errorf("gpu-type must be one of %s, got %q", strings.ToUpper(strings.Join(gpuTypes, ", ")), s.GPUType)
+	case s.GPUs == 0 && *s.Nydus:
+		return errors.New("nydus needs gpus: only GPU machines have it")
 	case s.Port < 1 || s.Port > 65535:
 		return fmt.Errorf("port must be between 1 and 65535, got %d", s.Port)
 	}

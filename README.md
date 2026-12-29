@@ -40,6 +40,7 @@ max_scale: 5
 concurrency: 50
 gpus: 1 # only for an app that needs a GPU: it costs money while the app runs
 gpu_type: A10G
+nydus: true # only for an app with a GPU, see "Nydus" below
 port: 8080
 dockerfile: ./Dockerfile
 build_context: .
@@ -110,12 +111,33 @@ If the app runs out of memory, `unitune deploy` says so.
   `unitune deploy` checks this first, if you have the permission `servicequotas:GetServiceQuota`.
 - **2 or 3 GPUs cost the same as 4,** and 5 to 7 the same as 8, as no machine has these numbers.
 - **Idle apps:** a GPU app stops after 15 minutes without requests, other apps after about 1.5. `--min-scale 1` on a T4 costs about $380 a month.
-- **First request after that:** it can fail, as a request takes at most 5 minutes and a large image takes a while to download. Try again once the app is up.
+- **First request after that:** it can fail, as a request takes at most 5 minutes and a new machine or a large model can take longer. Try again once the app is up.
 - **Updates** need a second GPU, and room in the AWS limit, while the old version still serves.
 - **A version that does not start** can keep its machine running for up to about 30 minutes. Stopping `unitune deploy` does not end it sooner.
 - **Large models:** up to about 15 GB is what this is made for. Every deploy uploads the model again: 15 GB at 50 Mbit/s take about 40 minutes.
   Raise `--timeout` if the build takes longer than an hour.
 - **Image storage** costs about $0.10 per GB a month, so up to $5 for the two images of 25 GB that are kept.
+
+### Nydus
+
+An app with a GPU starts before its whole image is downloaded: [Nydus](https://nydus.dev) fetches the parts that the app reads first,
+and the rest in the background. This needs no change to your `Dockerfile`.
+
+It is not faster for every app. One that reads its whole model before it answers still waits for all of it.
+To compare, or if Nydus causes trouble, turn it off in the config file and deploy again:
+
+```yaml
+nydus: false
+```
+
+- **Existing cluster:** run `unitune configure` again.
+- **Building** uses the image `ghcr.io/cool-fire/buildkit-nydus`, made from the folder [`buildkit-nydus`](buildkit-nydus). It must be public.
+  In a fork, change the name in `unitune-cli/pkg/k8s/templates/buildkit_job.yaml`, run the workflow "Publish BuildKit with Nydus",
+  then set the package to public once: on GitHub, open the package > Package settings > Change visibility.
+- **A machine that cannot install Nydus** turns itself off and is replaced, so it runs no app at all, also none with `nydus: false`.
+- **While the app runs,** the machine renews its login to the registry by itself.
+
+### Look around on a GPU machine
 
 To look around on a running GPU machine, find its id and open a shell. This needs the AWS CLI with its
 [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html).
@@ -129,4 +151,10 @@ aws ssm start-session --target <instance-id>
 nvidia-smi                    # the GPU, its driver and what uses it
 sudo journalctl -u kubelet -e # why a pod does not start
 df -h                         # free disk space
+
+# Nydus
+systemctl status nydus-snapshotter        # is it running, and one nydusd per image
+sudo journalctl -u nydus-snapshotter -e   # why an image cannot be read
+sudo du -sh /var/lib/containerd/io.containerd.snapshotter.v1.nydus/cache # how much is downloaded
+sudo less /var/log/cloud-init-output.log  # its installation, when the machine started
 ```

@@ -54,6 +54,7 @@ type AppParams struct {
 	Concurrency int
 	GPUs        int
 	GPUType     string // as Karpenter names it, e.g. a10g
+	Nydus       bool   // start before the whole image is downloaded
 	Port        int
 	Readiness   *corev1.Probe
 	Secrets     []string
@@ -79,8 +80,9 @@ func (c *K8sClient) PrepareApp(ctx context.Context, out io.Writer, params AppPar
 	}
 
 	if _, err := c.applyApp(ctx, params, metav1.DryRunAll); err != nil {
-		if params.GPUs > 0 && strings.Contains(err.Error(), "nodeSelector") { // Knative refuses it by default
-			return fmt.Errorf("this cluster cannot run GPU apps yet: run `unitune configure` to update it (%w)", err)
+		// Knative refuses these two by default
+		if params.GPUs > 0 && (strings.Contains(err.Error(), "nodeSelector") || strings.Contains(err.Error(), "runtimeClassName")) {
+			return fmt.Errorf("this cluster cannot run this GPU app yet: run `unitune configure` to update it (%w)", err)
 		}
 		return fmt.Errorf("the cluster does not accept these app settings: %w", err)
 	}
