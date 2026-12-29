@@ -1,5 +1,6 @@
 # The standard BuildKit image cannot make Nydus images, so this one replaces its daemon and adds nydus-image.
-# After a change here, give the image a new version in unitune-cli/pkg/k8s/templates/buildkit_job.yaml.
+# After a change here, give the image a new version in templates/buildkit_job.yaml and testdata/nydus_job.yaml
+# in unitune-cli/pkg/k8s.
 FROM golang:1.27-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS build
 # v0.35.2
 ADD https://github.com/moby/buildkit.git#44bd8481ac316b532d5514834d7796cfcd1f4ec6 /src

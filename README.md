@@ -132,7 +132,7 @@ nydus: false
 
 - **Existing cluster:** run `unitune configure` again.
 - **Building** uses the image `ghcr.io/cool-fire/buildkit-nydus`, made from the folder [`buildkit-nydus`](buildkit-nydus). It must be public.
-  In a fork, change the name in `unitune-cli/pkg/k8s/templates/buildkit_job.yaml`, run the workflow "Publish BuildKit with Nydus",
+  In a fork, change the name in `templates/buildkit_job.yaml` and `testdata/nydus_job.yaml` in `unitune-cli/pkg/k8s`, run the workflow "Publish BuildKit with Nydus",
   then set the package to public once: on GitHub, open the package > Package settings > Change visibility.
 - **A machine that cannot install Nydus** turns itself off and is replaced, so it runs no app at all, also none with `nydus: false`.
 - **While the app runs,** the machine renews its login to the registry by itself.
