@@ -148,6 +148,10 @@ kind: RuntimeClass
 metadata:
   name: nydus
 handler: nydus
+# A GPU machine from before Nydus was added has no such runtime
+scheduling:
+  nodeSelector:
+    unitune/nydus: 'true'
 ---
 apiVersion: karpenter.sh/v1
 kind: NodePool
@@ -160,6 +164,9 @@ spec:
   limits:
     cpu: '400' # two of the largest machines, so an app on one can be updated
   template:
+    metadata:
+      labels:
+        unitune/nydus: 'true'
     spec:
       expireAfter: Never
       terminationGracePeriod: 5m
