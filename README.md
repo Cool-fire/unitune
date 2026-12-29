@@ -24,6 +24,7 @@ The app is named after the folder. Deploying the same name again updates that ap
 | `--dockerfile` | `Dockerfile` in the build context | Must be inside the build context |
 | `--build-context` | `.` | Folder to build |
 | `--config-file` | | YAML file with the settings below, which wins over flags |
+| `--secret` | | [Secret](#secrets) for the build and the app, repeatable |
 | `--timeout` | `1h` | Longest time the build may take |
 | `--dry-run` | | Print the Kubernetes YAML and stop |
 
@@ -38,10 +39,36 @@ concurrency: 50
 port: 8080
 dockerfile: ./Dockerfile
 build_context: .
+secrets: [hugging-face]
 readiness: # the app gets requests once this answers
   httpGet:
     path: /health
 ```
+
+### Secrets
+
+A secret holds values such as access tokens. Create it once, then name it when you deploy:
+
+```bash
+unitune secret create hugging-face HUGGING_FACE_HUB_TOKEN # asks for the value, hidden
+unitune deploy --secret hugging-face
+
+unitune secret list                # names and keys, never values
+unitune secret delete hugging-face # refused while an app uses it
+```
+
+The running app gets every key as an environment variable. The build gets every key as a build secret.
+This `Dockerfile` line downloads a private model during the build:
+
+```dockerfile
+RUN --mount=type=secret,id=HUGGING_FACE_HUB_TOKEN \
+    HF_TOKEN=$(cat /run/secrets/HUGGING_FACE_HUB_TOKEN) hf download me/my-model --local-dir /models
+```
+
+- The value is not in the image, unless your `Dockerfile` writes it to a file.
+- With only `KEY`, the value comes from the environment variable of that name, else you are asked for it. `KEY=value` also works, but leaves the value in your shell history.
+- Creating a secret again replaces it with all its keys. Running copies keep the old value until they restart, and a new deploy uses the new one.
+- Anyone with admin access to the cluster can read the secrets.
 
 Good to know:
 

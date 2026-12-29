@@ -1,0 +1,245 @@
+package k8s
+
+import (
+	"errors"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes/fake"
+	ktesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/yaml"
+)
+
+func secretIn(namespace, name string, data map[string][]byte) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{managedByLabel: managedByValue}},
+		Data:       data,
+	}
+}
+
+func newSecretClient(secrets []runtime.Object, apps ...runtime.Object) (*K8sClient, *fake.Clientset) {
+	clientset := fake.NewSimpleClientset(secrets...)
+	dynamicClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{appGVR: "ServiceList", revisionGVR: "RevisionList"}, apps...)
+	dynamicClient.PrependReactor("patch", "namespaces", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Namespace"}}, nil
+	})
+	return &K8sClient{clientset: clientset, dynamic: dynamicClient, namespace: BuildNamespace}, clientset
+}
+
+// checkSaved fails the test unless both namespaces hold exactly this one key
+func checkSaved(t *testing.T, client *K8sClient, name, key, value string) {
+	t.Helper()
+	for _, namespace := range []string{"unitune-apps", "unitune-build"} {
+		secret, err := client.clientset.CoreV1().Secrets(namespace).Get(t.Context(), name, metav1.GetOptions{})
+		if err != nil || len(secret.Data) != 1 || string(secret.Data[key]) != value || secret.Labels[managedByLabel] != managedByValue {
+			t.Errorf("in %s: got %+v, %v; want %s", namespace, secret, err, key)
+		}
+	}
+}
+
+func TestSaveSecret(t *testing.T) {
+	client, _ := newSecretClient(nil)
+	if replaced, err := client.SaveSecret(t.Context(), "hf", map[string][]byte{"OLD": []byte("a")}); replaced || err != nil {
+		t.Fatalf("create: got %v, %v", replaced, err)
+	}
+	checkSaved(t, client, "hf", "OLD", "a")
+	if replaced, err := client.SaveSecret(t.Context(), "hf", map[string][]byte{"NEW": []byte("b")}); !replaced || err != nil {
+		t.Fatalf("replace: got %v, %v", replaced, err)
+	}
+	checkSaved(t, client, "hf", "NEW", "b")
+}
+
+func TestSaveSecretRepairsHalfWritten(t *testing.T) {
+	old := map[string][]byte{"KEY": []byte("old")}
+	for name, existing := range map[string][]runtime.Object{
+		"create":  nil,
+		"replace": {secretIn(AppNamespace, "hf", old), secretIn(BuildNamespace, "hf", old)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, clientset := newSecretClient(existing)
+			failed := false
+			clientset.PrependReactor("*", "secrets", func(action ktesting.Action) (bool, runtime.Object, error) {
+				if verb := action.GetVerb(); !failed && (verb == "create" || verb == "update") && action.GetNamespace() == BuildNamespace {
+					failed = true
+					return true, nil, errors.New("connection reset")
+				}
+				return false, nil, nil
+			})
+
+			data := map[string][]byte{"KEY": []byte("new")}
+			if _, err := client.SaveSecret(t.Context(), "hf", data); err == nil || !strings.Contains(err.Error(), "only saved in unitune-apps") {
+				t.Errorf("got error %v", err)
+			}
+			if err := client.checkSecrets(t.Context(), []string{"hf"}); err == nil || !strings.Contains(err.Error(), "only partly saved") {
+				t.Errorf("a half-written secret was accepted: %v", err)
+			}
+			if _, err := client.SaveSecret(t.Context(), "hf", data); err != nil {
+				t.Fatal(err)
+			}
+			checkSaved(t, client, "hf", "KEY", "new")
+			if err := client.checkSecrets(t.Context(), []string{"hf"}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+func TestForeignSecretIsLeftAlone(t *testing.T) {
+	foreign := secretIn(BuildNamespace, "hf", map[string][]byte{"KEY": []byte("theirs")})
+	foreign.Labels = nil
+	client, clientset := newSecretClient([]runtime.Object{foreign})
+
+	if _, err := client.SaveSecret(t.Context(), "hf", map[string][]byte{"KEY": []byte("ours")}); err == nil || !strings.Contains(err.Error(), "not created by unitune") {
+		t.Errorf("save: got error %v", err)
+	}
+	if err := client.DeleteSecret(t.Context(), "hf"); err == nil {
+		t.Error("it was deleted")
+	}
+	if secrets, err := client.ListSecrets(t.Context()); len(secrets) != 0 || err != nil {
+		t.Errorf("list: got %v, %v", secrets, err)
+	}
+	for _, action := range clientset.Actions() {
+		if verb := action.GetVerb(); verb != "get" && verb != "list" {
+			t.Errorf("unexpected %s in %s", verb, action.GetNamespace())
+		}
+	}
+}
+
+func TestDeleteSecret(t *testing.T) {
+	envFrom := func(secret string) []any {
+		return []any{map[string]any{"envFrom": []any{map[string]any{"secretRef": map[string]any{"name": secret}}}}}
+	}
+	app := func(name, secret string) runtime.Object {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "serving.knative.dev/v1", "kind": "Service", "metadata": map[string]any{"name": name, "namespace": AppNamespace},
+			"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": envFrom(secret)}}},
+		}}
+	}
+	revision := func(name, app, state, secret string) runtime.Object {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "serving.knative.dev/v1", "kind": "Revision", "metadata": map[string]any{"name": name, "namespace": AppNamespace,
+				"labels": map[string]any{"serving.knative.dev/service": app, "serving.knative.dev/routingState": state}},
+			"spec": map[string]any{"containers": envFrom(secret)},
+		}}
+	}
+	for name, tc := range map[string]struct {
+		apps    []runtime.Object
+		wantErr string
+	}{
+		"unused":  {apps: []runtime.Object{app("a", "other"), revision("a-1", "a", "reserve", "hf")}},
+		"used":    {apps: []runtime.Object{app("b", "hf"), revision("b-1", "b", "active", "hf"), app("a", "hf")}, wantErr: "used by: a, b"},
+		"serving": {apps: []runtime.Object{app("a", "other"), revision("a-1", "a", "active", "hf")}, wantErr: "used by: a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			data := map[string][]byte{"KEY": []byte("a")}
+			client, _ := newSecretClient([]runtime.Object{secretIn(AppNamespace, "hf", data), secretIn(BuildNamespace, "hf", data)}, tc.apps...)
+			err := client.DeleteSecret(t.Context(), "hf")
+			if (err != nil) != (tc.wantErr != "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("got error %v, want %q", err, tc.wantErr)
+			}
+			secrets, err := client.ownSecrets(t.Context())
+			if want := map[bool]int{true: 2, false: 0}[tc.wantErr != ""]; len(secrets["hf"]) != want || err != nil {
+				t.Errorf("%d copies left, %v; want %d", len(secrets["hf"]), err, want)
+			}
+		})
+	}
+}
+
+func TestPrepareAppChecksSecretsFirst(t *testing.T) {
+	var secrets []runtime.Object
+	for _, namespace := range secretNamespaces {
+		secrets = append(secrets,
+			secretIn(namespace, "one", map[string][]byte{"A": []byte("value1"), "KEY": []byte("value2")}),
+			secretIn(namespace, "two", map[string][]byte{"KEY": []byte("value2")}))
+	}
+	for name, tc := range map[string]struct {
+		names   []string
+		wantErr string
+	}{
+		"missing":   {[]string{"one", "hf"}, "unitune secret create hf KEY"},
+		"same key":  {[]string{"one", "two"}, "secrets one and two both have the key KEY"},
+		"all there": {[]string{"one"}, "unitune configure"}, // the next check, as this cluster has no Knative
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, _ := newSecretClient(secrets)
+			params := testApp
+			params.Secrets = tc.names
+			err := client.PrepareApp(t.Context(), io.Discard, params)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) || strings.Contains(err.Error(), "value") {
+				t.Errorf("got error %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateSecretName(t *testing.T) {
+	for name, valid := range map[string]bool{"hugging-face": true, "a.b": true, "": false, "Hugging_Face": false, "a\"\nb": false, "a/b": false, strings.Repeat("a", 254): false} {
+		if err := ValidateSecretName(name); (err == nil) != valid {
+			t.Errorf("%q: got %v, want valid: %v", name, err, valid)
+		}
+	}
+}
+
+// The testdata files hold what was deployed before secrets existed
+func TestYAMLWithoutSecretsIsUnchanged(t *testing.T) {
+	appYAML, appErr := RenderAppYAML(testApp)
+	jobYAML, jobErr := RenderBuildKitJobYAML(BuildKitJobParams{JobName: "job", Namespace: "ns", BuildID: "1", Dockerfile: "Dockerfile", TimeoutSeconds: 3600})
+	if err := errors.Join(appErr, jobErr); err != nil {
+		t.Fatal(err)
+	}
+	for file, got := range map[string]string{"app.yaml": appYAML, "job.yaml": jobYAML} {
+		want, err := os.ReadFile("testdata/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != string(want) {
+			t.Errorf("%s changed:\n%s", file, got)
+		}
+	}
+}
+
+func TestYAMLWithSecrets(t *testing.T) {
+	params := testApp
+	params.Secrets = []string{"one", "true"}
+	rendered, err := RenderAppYAML(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var app struct {
+		Spec struct{ Template struct{ Spec corev1.PodSpec } }
+	}
+	if err := yaml.Unmarshal([]byte(rendered), &app); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, source := range app.Spec.Template.Spec.Containers[0].EnvFrom {
+		got = append(got, source.SecretRef.Name)
+	}
+	if !slices.Equal(got, params.Secrets) {
+		t.Errorf("the app gets %v, want %v", got, params.Secrets)
+	}
+
+	job, err := RenderBuildKitJob(BuildKitJobParams{Secrets: params.Secrets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := job.Spec.Template.Spec
+	got = nil
+	for _, source := range pod.Volumes[len(pod.Volumes)-1].Projected.Sources {
+		got = append(got, source.Secret.Name)
+	}
+	mounts := pod.Containers[0].VolumeMounts
+	if !slices.Equal(got, params.Secrets) || mounts[len(mounts)-1].Name != "build-secrets" || !strings.Contains(pod.Containers[0].Args[0], `--secret "id=${file##*/},src=${file}"`) {
+		t.Errorf("the build gets %v, want %v:\n%+v", got, params.Secrets, pod.Containers[0])
+	}
+}

@@ -52,6 +52,7 @@ type AppParams struct {
 	Concurrency int
 	Port        int
 	Readiness   *corev1.Probe
+	Secrets     []string
 }
 
 // RenderAppYAML renders the Knative Service that runs the app
@@ -63,19 +64,28 @@ func RenderAppYAML(params AppParams) (string, error) {
 // PrepareApp makes the cluster ready to run the app and lets it check the app's settings,
 // so problems show up before a long build instead of after it.
 func (c *K8sClient) PrepareApp(ctx context.Context, out io.Writer, params AppParams) error {
+	if err := c.checkSecrets(ctx, params.Secrets); err != nil {
+		return err
+	}
 	if err := c.ensureAppAddress(ctx, out); err != nil {
 		return err
 	}
-
-	namespace := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": params.Namespace},
-	}}
-	if _, err := c.dynamic.Resource(namespaceGVR).Apply(ctx, params.Namespace, namespace, metav1.ApplyOptions{FieldManager: fieldManager, Force: true}); err != nil {
-		return fmt.Errorf("failed to create namespace %s: %w", params.Namespace, err)
+	if err := c.ensureNamespace(ctx, params.Namespace); err != nil {
+		return err
 	}
 
 	if _, err := c.applyApp(ctx, params, metav1.DryRunAll); err != nil {
 		return fmt.Errorf("the cluster does not accept these app settings: %w", err)
+	}
+	return nil
+}
+
+func (c *K8sClient) ensureNamespace(ctx context.Context, name string) error {
+	namespace := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": name},
+	}}
+	if _, err := c.dynamic.Resource(namespaceGVR).Apply(ctx, name, namespace, metav1.ApplyOptions{FieldManager: fieldManager, Force: true}); err != nil {
+		return fmt.Errorf("failed to create namespace %s: %w", name, err)
 	}
 	return nil
 }

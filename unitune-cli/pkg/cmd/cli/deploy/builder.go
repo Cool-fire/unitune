@@ -11,15 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Cool-fire/unitune/pkg/aws"
 	"github.com/Cool-fire/unitune/pkg/k8s"
-	awsclient "github.com/aws/aws-sdk-go-v2/aws"
 )
 
 const (
-	defaultClusterName       = "unitune-cluster"
-	defaultNamespace         = "unitune-build"
-	appNamespace             = "unitune-apps"
 	defaultServiceAccount    = "unitune-builder"
 	defaultInitContainerName = "aws-setup"
 	defaultMainContainerName = "buildkit"
@@ -38,6 +33,7 @@ type BuilderConfig struct {
 	Dockerfile string
 	ImageName  string
 	Timeout    time.Duration
+	Secrets    []string
 }
 
 var invalidTagChars = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
@@ -69,7 +65,7 @@ func buildJobParams(cfg BuilderConfig) (k8s.BuildKitJobParams, error) {
 	// Use the configured ECR repository (default: unitune) with the directory name and build ID as tag
 	return k8s.BuildKitJobParams{
 		JobName:            fmt.Sprintf("unitune-build-%s", cfg.BuildID),
-		Namespace:          defaultNamespace,
+		Namespace:          k8s.BuildNamespace,
 		BuildID:            cfg.BuildID,
 		ServiceAccountName: defaultServiceAccount,
 		S3Bucket:           cfg.S3Bucket,
@@ -80,6 +76,7 @@ func buildJobParams(cfg BuilderConfig) (k8s.BuildKitJobParams, error) {
 		Dockerfile:         cfg.Dockerfile,
 		AWSRegion:          cfg.Region,
 		TimeoutSeconds:     int64(cfg.Timeout.Seconds()),
+		Secrets:            cfg.Secrets,
 	}, nil
 }
 
@@ -110,16 +107,4 @@ func buildContainer(ctx context.Context, client *k8s.K8sClient, params k8s.Build
 
 	fmt.Printf("✅ Image pushed: %s\n", params.ImageURI())
 	return nil
-}
-
-// connectToCluster returns a client for the unitune EKS cluster
-func connectToCluster(awsCfg awsclient.Config, accountID string) (*k8s.K8sClient, error) {
-	fmt.Println("🔌 Connecting to EKS cluster...")
-	clusterAdminRoleArn := fmt.Sprintf("arn:aws:iam::%s:role/%s-admin", accountID, defaultClusterName)
-
-	client, err := aws.NewEksService(awsCfg).NewK8sClientForEKS(defaultClusterName, clusterAdminRoleArn, defaultNamespace)
-	if err != nil {
-		return nil, fmt.Errorf("failed to connect to EKS: %w", err)
-	}
-	return client, nil
 }

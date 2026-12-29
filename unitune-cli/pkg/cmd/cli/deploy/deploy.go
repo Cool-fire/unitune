@@ -70,13 +70,14 @@ func (o *DeployOptions) Run(cmd *cobra.Command, args []string) error {
 		Dockerfile: o.App.Dockerfile,
 		ImageName:  o.ImageName,
 		Timeout:    o.Timeout,
+		Secrets:    o.App.Secrets,
 	})
 	if err != nil {
 		return err
 	}
 	app := k8s.AppParams{
 		Name:        o.App.Name,
-		Namespace:   appNamespace,
+		Namespace:   k8s.AppNamespace,
 		Image:       build.ImageURI(),
 		CPU:         o.App.CPU,
 		Memory:      o.App.Memory,
@@ -85,6 +86,7 @@ func (o *DeployOptions) Run(cmd *cobra.Command, args []string) error {
 		Concurrency: o.App.Concurrency,
 		Port:        o.App.Port,
 		Readiness:   o.App.Readiness,
+		Secrets:     o.App.Secrets,
 	}
 
 	if o.DryRun {
@@ -92,7 +94,7 @@ func (o *DeployOptions) Run(cmd *cobra.Command, args []string) error {
 	}
 
 	fmt.Printf("🏷️  App: %s (port %d)\n", app.Name, app.Port)
-	client, err := connectToCluster(cfg, accountID)
+	client, err := aws.ConnectToCluster(cfg, accountID)
 	if err != nil {
 		return err
 	}

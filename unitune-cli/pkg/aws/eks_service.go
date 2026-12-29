@@ -14,6 +14,8 @@ import (
 	"sigs.k8s.io/aws-iam-authenticator/pkg/token"
 )
 
+const defaultClusterName = "unitune-cluster"
+
 // ClusterInfo holds EKS cluster information
 type ClusterInfo struct {
 	Endpoint string
@@ -132,4 +134,16 @@ func (s *EksService) NewK8sClientForEKS(clusterName string, roleArn string, name
 	restConfig := createEKSRestConfig(clusterInfo, tokens)
 
 	return k8s.NewK8sClient(restConfig, namespace)
+}
+
+// ConnectToCluster returns a client for the unitune EKS cluster
+func ConnectToCluster(cfg aws.Config, accountID string) (*k8s.K8sClient, error) {
+	fmt.Println("🔌 Connecting to EKS cluster...")
+	clusterAdminRoleArn := fmt.Sprintf("arn:aws:iam::%s:role/%s-admin", accountID, defaultClusterName)
+
+	client, err := NewEksService(cfg).NewK8sClientForEKS(defaultClusterName, clusterAdminRoleArn, k8s.BuildNamespace)
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect to EKS: %w", err)
+	}
+	return client, nil
 }
