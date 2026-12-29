@@ -43,29 +43,7 @@ spec:
       requirements:
         - key: karpenter.k8s.aws/instance-family
           operator: In
-          values:
-            [
-              'c4',
-              'c5',
-              'm5',
-              'r3',
-              'r4',
-              'r5',
-              'inf1',
-              'inf2',
-              'trn1',
-              'g4dn',
-              'g5',
-              'g6',
-              'g6e',
-              't3',
-              'm4',
-              'p2',
-              'p3',
-              'p3dn',
-              'p4d',
-              'p5',
-            ]
+          values: ['c4', 'c5', 'm5', 'r3', 'r4', 'r5', 't3', 'm4']
         # Images are built and run on this pool, and an image only runs on the kind of CPU it was built on
         - key: kubernetes.io/arch
           operator: In
