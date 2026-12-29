@@ -1,0 +1,97 @@
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: gpu
+spec:
+  # Karpenter picks the NVIDIA image for GPU machines. It has the driver, but not the device plugin
+  amiSelectorTerms:
+    - alias: al2023@latest
+  role: {{ .Values.nodeRoleName }}
+  subnetSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: {{ .Values.clusterName }}
+  securityGroupSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: {{ .Values.clusterName }}
+  blockDeviceMappings:
+    - deviceName: /dev/xvda
+      ebs:
+        volumeType: gp3
+        volumeSize: 50Gi
+        deleteOnTermination: true
+  # Images and pod storage go on the machine's own fast disk, which is included in the price
+  instanceStorePolicy: RAID0
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: gpu
+spec:
+  disruption:
+    consolidateAfter: 60s
+    consolidationPolicy: WhenEmpty
+  limits:
+    cpu: '400' # two of the largest machines, so an app on one can be updated
+  template:
+    spec:
+      expireAfter: Never
+      terminationGracePeriod: 5m
+      # Kubernetes lets in the pods that ask for a GPU by itself (ExtendedResourceToleration)
+      taints:
+        - key: nvidia.com/gpu
+          effect: NoSchedule
+      requirements:
+        - key: karpenter.k8s.aws/instance-family
+          operator: In
+          values: ['g4dn', 'g5', 'g6', 'g6e']
+        - key: kubernetes.io/arch
+          operator: In
+          values: ['amd64']
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ['on-demand']
+        - key: kubernetes.io/os
+          operator: In
+          values: ['linux']
+      nodeClassRef:
+        name: gpu
+        kind: EC2NodeClass
+        group: karpenter.k8s.aws
+---
+# Tells Kubernetes how many GPUs a machine has. Copied, with a nodeSelector added, from
+# https://github.com/NVIDIA/k8s-device-plugin/blob/v0.20.2/deployments/static/nvidia-device-plugin.yml
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: nvidia-device-plugin
+spec:
+  selector:
+    matchLabels:
+      name: nvidia-device-plugin
+  template:
+    metadata:
+      labels:
+        name: nvidia-device-plugin
+    spec:
+      nodeSelector:
+        karpenter.sh/nodepool: gpu
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      priorityClassName: system-node-critical
+      containers:
+        - name: nvidia-device-plugin
+          image: nvcr.io/nvidia/k8s-device-plugin:v0.20.2
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ['ALL']
+          volumeMounts:
+            - name: device-plugins
+              mountPath: /var/lib/kubelet/device-plugins
+      volumes:
+        - name: device-plugins
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+            type: Directory
