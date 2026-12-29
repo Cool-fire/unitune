@@ -162,6 +162,9 @@ func (c *K8sClient) loadBalancerIP(ctx context.Context) (string, error) {
 // DeployApp creates or updates the app, waits until it runs and returns its URL.
 // If the new version fails, the previous one keeps serving.
 func (c *K8sClient) DeployApp(ctx context.Context, out io.Writer, params AppParams) (string, error) {
+	if err := c.checkSecrets(ctx, params.Secrets); err != nil { // they may have changed during the build
+		return "", err
+	}
 	app, err := c.applyApp(ctx, params)
 	if err != nil {
 		return "", fmt.Errorf("failed to deploy app %s: %w", params.Name, err)

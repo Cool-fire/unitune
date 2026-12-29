@@ -54,7 +54,7 @@ unitune secret create hugging-face HUGGING_FACE_HUB_TOKEN # asks for the value, 
 unitune deploy --secret hugging-face
 
 unitune secret list                # names and keys, never values
-unitune secret delete hugging-face # refused while an app uses it
+unitune secret delete hugging-face # refused while an app or a running build uses it
 ```
 
 The running app gets every key as an environment variable. The build gets every key as a build secret.

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -74,6 +75,12 @@ func (c *K8sClient) SaveSecret(ctx context.Context, name string, data map[string
 		secrets = append(secrets, secret)
 	}
 
+	if len(exists) > 0 {
+		if err := c.checkNewKeys(ctx, name, data); err != nil {
+			return false, err
+		}
+	}
+
 	for i, secret := range secrets {
 		client := c.clientset.CoreV1().Secrets(secret.Namespace)
 		var err error
@@ -126,7 +133,7 @@ func (c *K8sClient) ListSecrets(ctx context.Context) ([]SecretInfo, error) {
 	return infos, nil
 }
 
-// DeleteSecret deletes a secret that no app uses
+// DeleteSecret deletes a secret that no app or running build uses
 func (c *K8sClient) DeleteSecret(ctx context.Context, name string) error {
 	secrets, err := c.ownSecrets(ctx)
 	if err != nil {
@@ -135,12 +142,19 @@ func (c *K8sClient) DeleteSecret(ctx context.Context, name string) error {
 	if len(secrets[name]) == 0 {
 		return fmt.Errorf("there is no secret %s made by unitune", name)
 	}
-	apps, err := c.appsUsingSecret(ctx, name)
+	uses, err := c.secretUses(ctx)
 	if err != nil {
 		return err
 	}
-	if len(apps) > 0 {
-		return fmt.Errorf("secret %s is still used by: %s", name, strings.Join(apps, ", "))
+	var users []string
+	for _, use := range uses {
+		if slices.Contains(use.secrets, name) {
+			users = append(users, use.user)
+		}
+	}
+	if len(users) > 0 {
+		slices.Sort(users)
+		return fmt.Errorf("secret %s is still used by: %s", name, strings.Join(slices.Compact(users), ", "))
 	}
 	for _, secret := range secrets[name] {
 		// The UID makes sure this is still the secret that was checked
@@ -152,9 +166,15 @@ func (c *K8sClient) DeleteSecret(ctx context.Context, name string) error {
 	return nil
 }
 
-// appsUsingSecret returns the apps that use the secret, in their settings or in an older version that still serves
-func (c *K8sClient) appsUsingSecret(ctx context.Context, name string) ([]string, error) {
-	var apps []string
+// secretUse is an app or a running build, with the secrets it uses together
+type secretUse struct {
+	user    string
+	secrets []string
+}
+
+// secretUses returns the secrets of all apps, of older versions that still serve and of running builds
+func (c *K8sClient) secretUses(ctx context.Context) ([]secretUse, error) {
+	var uses []secretUse
 	for _, source := range []struct {
 		gvr      schema.GroupVersionResource
 		selector string
@@ -168,36 +188,86 @@ func (c *K8sClient) appsUsingSecret(ctx context.Context, name string) ([]string,
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("failed to check which apps use the secret: %w", err)
+			return nil, fmt.Errorf("failed to check which apps use secrets: %w", err)
 		}
 		for _, item := range list.Items {
-			if !usesSecret(item.Object, name, source.podSpec...) {
-				continue
-			}
 			app := item.GetName()
 			if source.gvr == revisionGVR {
 				app = item.GetLabels()["serving.knative.dev/service"]
 			}
-			apps = append(apps, app)
+			uses = append(uses, secretUse{app, envSecrets(item.Object, source.podSpec...)})
 		}
 	}
-	slices.Sort(apps)
-	return slices.Compact(apps), nil
+
+	jobs, err := c.clientset.BatchV1().Jobs(BuildNamespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to check which builds use secrets: %w", err)
+	}
+	for _, job := range jobs.Items {
+		if slices.ContainsFunc(job.Status.Conditions, func(c batchv1.JobCondition) bool {
+			return c.Status == corev1.ConditionTrue && (c.Type == batchv1.JobComplete || c.Type == batchv1.JobFailed)
+		}) {
+			continue
+		}
+		use := secretUse{user: "running build " + job.Name}
+		for _, volume := range job.Spec.Template.Spec.Volumes {
+			if volume.Projected == nil {
+				continue
+			}
+			for _, source := range volume.Projected.Sources {
+				if source.Secret != nil {
+					use.secrets = append(use.secrets, source.Secret.Name)
+				}
+			}
+		}
+		uses = append(uses, use)
+	}
+	return uses, nil
 }
 
-func usesSecret(object map[string]any, name string, podSpec ...string) bool {
+// envSecrets returns the secrets that the containers get as environment variables
+func envSecrets(object map[string]any, podSpec ...string) []string {
+	var names []string
 	containers, _, _ := unstructured.NestedSlice(object, append(podSpec, "containers")...)
 	for _, container := range containers {
 		container, _ := container.(map[string]any)
 		sources, _, _ := unstructured.NestedSlice(container, "envFrom")
 		for _, source := range sources {
 			source, _ := source.(map[string]any)
-			if used, _, _ := unstructured.NestedString(source, "secretRef", "name"); used == name {
-				return true
+			if name, _, _ := unstructured.NestedString(source, "secretRef", "name"); name != "" {
+				names = append(names, name)
 			}
 		}
 	}
-	return false
+	return names
+}
+
+// checkNewKeys returns an error if an app uses the secret together with another one that has one of the keys
+func (c *K8sClient) checkNewKeys(ctx context.Context, name string, data map[string][]byte) error {
+	uses, err := c.secretUses(ctx)
+	if err != nil {
+		return err
+	}
+	secrets, err := c.ListSecrets(ctx)
+	if err != nil {
+		return err
+	}
+	for _, use := range uses {
+		if !slices.Contains(use.secrets, name) {
+			continue
+		}
+		for _, other := range secrets {
+			if other.Name == name || !slices.Contains(use.secrets, other.Name) {
+				continue
+			}
+			for _, key := range other.Keys {
+				if _, ok := data[key]; ok {
+					return fmt.Errorf("%s also uses secret %s, which already has the key %s", use.user, other.Name, key)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // checkSecrets returns an error unless all named secrets can be used together

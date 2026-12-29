@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -115,34 +116,54 @@ func TestForeignSecretIsLeftAlone(t *testing.T) {
 	}
 }
 
+func envFrom(secrets ...string) []any {
+	var sources []any
+	for _, secret := range secrets {
+		sources = append(sources, map[string]any{"secretRef": map[string]any{"name": secret}})
+	}
+	return []any{map[string]any{"envFrom": sources}}
+}
+
+func appWith(name string, secrets ...string) runtime.Object {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "serving.knative.dev/v1", "kind": "Service", "metadata": map[string]any{"name": name, "namespace": AppNamespace},
+		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": envFrom(secrets...)}}},
+	}}
+}
+
+func revisionWith(app, state, secret string) runtime.Object {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "serving.knative.dev/v1", "kind": "Revision", "metadata": map[string]any{"name": app + "-1", "namespace": AppNamespace,
+			"labels": map[string]any{"serving.knative.dev/service": app, "serving.knative.dev/routingState": state}},
+		"spec": map[string]any{"containers": envFrom(secret)},
+	}}
+}
+
 func TestDeleteSecret(t *testing.T) {
-	envFrom := func(secret string) []any {
-		return []any{map[string]any{"envFrom": []any{map[string]any{"secretRef": map[string]any{"name": secret}}}}}
-	}
-	app := func(name, secret string) runtime.Object {
-		return &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "serving.knative.dev/v1", "kind": "Service", "metadata": map[string]any{"name": name, "namespace": AppNamespace},
-			"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": envFrom(secret)}}},
-		}}
-	}
-	revision := func(name, app, state, secret string) runtime.Object {
-		return &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "serving.knative.dev/v1", "kind": "Revision", "metadata": map[string]any{"name": name, "namespace": AppNamespace,
-				"labels": map[string]any{"serving.knative.dev/service": app, "serving.knative.dev/routingState": state}},
-			"spec": map[string]any{"containers": envFrom(secret)},
-		}}
-	}
 	for name, tc := range map[string]struct {
 		apps    []runtime.Object
+		build   batchv1.JobConditionType // status of a build with the secret
 		wantErr string
 	}{
-		"unused":  {apps: []runtime.Object{app("a", "other"), revision("a-1", "a", "reserve", "hf")}},
-		"used":    {apps: []runtime.Object{app("b", "hf"), revision("b-1", "b", "active", "hf"), app("a", "hf")}, wantErr: "used by: a, b"},
-		"serving": {apps: []runtime.Object{app("a", "other"), revision("a-1", "a", "active", "hf")}, wantErr: "used by: a"},
+		"building":        {build: batchv1.JobSuspended, wantErr: "used by: running build job"},
+		"built":           {build: batchv1.JobComplete},
+		"failed to build": {build: batchv1.JobFailed},
+		"unused":          {apps: []runtime.Object{appWith("a", "other"), revisionWith("a", "reserve", "hf")}},
+		"used":            {apps: []runtime.Object{appWith("b", "hf"), revisionWith("b", "active", "hf"), appWith("a", "hf")}, wantErr: "used by: a, b"},
+		"serving":         {apps: []runtime.Object{appWith("a", "other"), revisionWith("a", "active", "hf")}, wantErr: "used by: a"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			data := map[string][]byte{"KEY": []byte("a")}
-			client, _ := newSecretClient([]runtime.Object{secretIn(AppNamespace, "hf", data), secretIn(BuildNamespace, "hf", data)}, tc.apps...)
+			objects := []runtime.Object{secretIn(AppNamespace, "hf", data), secretIn(BuildNamespace, "hf", data)}
+			if tc.build != "" {
+				job, err := RenderBuildKitJob(BuildKitJobParams{JobName: "job", Namespace: BuildNamespace, Secrets: []string{"other", "hf"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				job.Status.Conditions = []batchv1.JobCondition{{Type: tc.build, Status: corev1.ConditionTrue}}
+				objects = append(objects, job)
+			}
+			client, _ := newSecretClient(objects, tc.apps...)
 			err := client.DeleteSecret(t.Context(), "hf")
 			if (err != nil) != (tc.wantErr != "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
 				t.Errorf("got error %v, want %q", err, tc.wantErr)
@@ -152,6 +173,34 @@ func TestDeleteSecret(t *testing.T) {
 				t.Errorf("%d copies left, %v; want %d", len(secrets["hf"]), err, want)
 			}
 		})
+	}
+}
+
+func TestReplaceRefusesKeyOfSecretUsedWithIt(t *testing.T) {
+	var secrets []runtime.Object
+	for _, namespace := range secretNamespaces {
+		for _, name := range []string{"one", "two", "three"} {
+			secrets = append(secrets, secretIn(namespace, name, map[string][]byte{"KEY_" + name: []byte("a")}))
+		}
+	}
+	client, _ := newSecretClient(secrets, appWith("shop", "one", "two"))
+	_, err := client.SaveSecret(t.Context(), "two", map[string][]byte{"KEY_one": []byte("b")})
+	if err == nil || !strings.Contains(err.Error(), "shop also uses secret one, which already has the key KEY_one") {
+		t.Errorf("got error %v", err)
+	}
+	checkSaved(t, client, "two", "KEY_two", "a")
+	if _, err := client.SaveSecret(t.Context(), "two", map[string][]byte{"KEY_three": []byte("b")}); err != nil {
+		t.Errorf("a key of an unrelated secret: %v", err)
+	}
+	checkSaved(t, client, "two", "KEY_three", "b")
+}
+
+func TestDeployAppChecksSecretsAgain(t *testing.T) {
+	client, _ := newSecretClient(nil)
+	params := testApp
+	params.Secrets = []string{"hf"}
+	if _, err := client.DeployApp(t.Context(), io.Discard, params); err == nil || !strings.Contains(err.Error(), "secret hf does not exist") {
+		t.Errorf("got error %v", err)
 	}
 }
 

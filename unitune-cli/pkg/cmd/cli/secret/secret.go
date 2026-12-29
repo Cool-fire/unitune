@@ -162,7 +162,7 @@ func newListCommand() *cobra.Command {
 func newDeleteCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "delete NAME",
-		Short: "Delete a secret that no app uses",
+		Short: "Delete a secret that no app or running build uses",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := k8s.ValidateSecretName(args[0]); err != nil {
