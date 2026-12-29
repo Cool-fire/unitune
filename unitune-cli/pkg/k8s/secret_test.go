@@ -10,6 +10,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -173,6 +174,39 @@ func TestDeleteSecret(t *testing.T) {
 				t.Errorf("%d copies left, %v; want %d", len(secrets["hf"]), err, want)
 			}
 		})
+	}
+}
+
+func TestDeleteSecretKeepsReplacedSecret(t *testing.T) {
+	secret := secretIn(AppNamespace, "hf", nil)
+	secret.UID, secret.ResourceVersion = "uid", "1"
+	client, clientset := newSecretClient([]runtime.Object{secret})
+	// The fake client ignores preconditions, so check them and answer like a cluster where the secret was replaced
+	clientset.PrependReactor("delete", "secrets", func(action ktesting.Action) (bool, runtime.Object, error) {
+		p := action.(ktesting.DeleteActionImpl).GetDeleteOptions().Preconditions
+		if p == nil || p.UID == nil || *p.UID != "uid" || p.ResourceVersion == nil || *p.ResourceVersion != "1" {
+			t.Errorf("got preconditions %v, want the UID and ResourceVersion that were checked", p)
+		}
+		return true, nil, apierrors.NewConflict(corev1.Resource("secrets"), "hf", errors.New("precondition failed"))
+	})
+	if err := client.DeleteSecret(t.Context(), "hf"); err == nil || !strings.Contains(err.Error(), "secret hf in unitune-apps was changed") {
+		t.Errorf("got error %v", err)
+	}
+}
+
+func TestHalfReplacedSecretHasKeysOfAllCopies(t *testing.T) {
+	client, _ := newSecretClient([]runtime.Object{
+		secretIn(AppNamespace, "half", map[string][]byte{"NEW": []byte("a"), "BOTH": []byte("a")}),
+		secretIn(BuildNamespace, "half", map[string][]byte{"OLD": []byte("a"), "BOTH": []byte("a")}),
+		secretIn(AppNamespace, "two", nil),
+	}, appWith("shop", "half", "two"))
+	secrets, err := client.ListSecrets(t.Context())
+	if err != nil || len(secrets) != 2 || secrets[0].Complete || !slices.Equal(secrets[0].Keys, []string{"BOTH", "NEW", "OLD"}) {
+		t.Errorf("got %+v, %v", secrets, err)
+	}
+	_, err = client.SaveSecret(t.Context(), "two", map[string][]byte{"OLD": []byte("b")})
+	if err == nil || !strings.Contains(err.Error(), "secret half, which already has the key OLD") {
+		t.Errorf("got error %v", err)
 	}
 }
 

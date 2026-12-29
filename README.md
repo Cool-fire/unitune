@@ -70,7 +70,7 @@ RUN --mount=type=secret,id=HUGGING_FACE_HUB_TOKEN \
 - Creating a secret again replaces it with all its keys. Running copies keep the old value until they restart, and a new deploy uses the new one.
 - Anyone with admin access to the cluster can read the secrets.
 
-Good to know:
+### Good to know
 
 - Anyone with the URL can use the app, over plain HTTP.
 - An idle app stops. The next request waits while it starts, which can take a minute or two if it needs a new machine. `--min-scale 1` avoids that, but keeps a machine running.

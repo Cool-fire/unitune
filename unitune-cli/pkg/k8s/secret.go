@@ -37,8 +37,8 @@ var (
 // SecretInfo describes a secret without its values
 type SecretInfo struct {
 	Name     string
-	Keys     []string
-	Complete bool // false if a save or delete stopped halfway
+	Keys     []string // of all copies together
+	Complete bool     // false if a save or delete stopped halfway
 }
 
 // ValidateSecretName checks a name against the rules of Kubernetes
@@ -124,9 +124,13 @@ func (c *K8sClient) ListSecrets(ctx context.Context) ([]SecretInfo, error) {
 	var infos []SecretInfo
 	for _, name := range slices.Sorted(maps.Keys(secrets)) {
 		copies := secrets[name]
+		data := map[string][]byte{}
+		for _, secret := range copies {
+			maps.Copy(data, secret.Data)
+		}
 		infos = append(infos, SecretInfo{
 			Name:     name,
-			Keys:     slices.Sorted(maps.Keys(copies[0].Data)),
+			Keys:     slices.Sorted(maps.Keys(data)),
 			Complete: len(copies) == len(secretNamespaces) && maps.EqualFunc(copies[0].Data, copies[1].Data, bytes.Equal),
 		})
 	}
@@ -157,8 +161,13 @@ func (c *K8sClient) DeleteSecret(ctx context.Context, name string) error {
 		return fmt.Errorf("secret %s is still used by: %s", name, strings.Join(slices.Compact(users), ", "))
 	}
 	for _, secret := range secrets[name] {
-		// The UID makes sure this is still the secret that was checked
-		err := c.clientset.CoreV1().Secrets(secret.Namespace).Delete(ctx, name, *metav1.NewPreconditionDeleteOptions(string(secret.UID)))
+		// Only delete what was checked: a recreated secret has another UID, a replaced one another ResourceVersion
+		err := c.clientset.CoreV1().Secrets(secret.Namespace).Delete(ctx, name, metav1.DeleteOptions{
+			Preconditions: &metav1.Preconditions{UID: &secret.UID, ResourceVersion: &secret.ResourceVersion},
+		})
+		if apierrors.IsConflict(err) {
+			return fmt.Errorf("secret %s in %s was changed while this command ran, so it was kept there: delete it again if you still want to: %w", name, secret.Namespace, err)
+		}
 		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("failed to delete secret %s in %s, run the command again: %w", name, secret.Namespace, err)
 		}
@@ -288,7 +297,7 @@ func (c *K8sClient) checkSecrets(ctx context.Context, names []string) error {
 			continue
 		}
 		if !secrets[i].Complete {
-			errs = append(errs, fmt.Errorf("secret %s is only partly saved: run `unitune secret create %s %s` again", name, name, strings.Join(secrets[i].Keys, " ")))
+			errs = append(errs, fmt.Errorf("secret %s is only partly saved, with the keys %s: run `unitune secret create %s KEY...` again with all keys it should have", name, strings.Join(secrets[i].Keys, ", "), name))
 		}
 		for _, key := range secrets[i].Keys {
 			if other, ok := usedBy[key]; ok {
