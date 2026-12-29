@@ -386,17 +386,18 @@ func (c *K8sClient) karpenterReason(ctx context.Context, pod *corev1.Pod, other 
 		return found
 	}
 	isPod := func(object corev1.ObjectReference) bool { return object.UID == pod.UID }
-	if planned := newest(pod.Namespace, "Nominated", isPod); planned.Message != "" {
-		// AWS can refuse the planned machine. Karpenter then deletes its NodeClaim right away, so only the event is left
-		refused := newest(metav1.NamespaceDefault, "InsufficientCapacityError", func(object corev1.ObjectReference) bool {
-			return object.Name != "" && strings.Contains(planned.Message, "nodeclaim/"+object.Name)
-		})
-		if refused.Message != "" {
-			return refused.Message
-		}
+	planned, unschedulable := newest(pod.Namespace, "Nominated", isPod), newest(pod.Namespace, "FailedScheduling", isPod)
+	// AWS can refuse the planned machine. Karpenter then deletes its NodeClaim right away, so only the event is left.
+	// It says more than the scheduling failures that follow from it
+	refused := newest(metav1.NamespaceDefault, "InsufficientCapacityError", func(object corev1.ObjectReference) bool {
+		return slices.Contains(strings.Fields(strings.ReplaceAll(planned.Message, ",", " ")), "nodeclaim/"+object.Name)
+	})
+	switch {
+	case refused.Message != "":
+		return refused.Message
+	case planned.Message != "" && !planned.LastTimestamp.Time.Before(unschedulable.LastTimestamp.Time):
 		return "one is starting"
-	}
-	if unschedulable := newest(pod.Namespace, "FailedScheduling", isPod); unschedulable.Message != "" {
+	case unschedulable.Message != "":
 		return unschedulable.Message
 	}
 	return other

@@ -16,14 +16,17 @@ import (
 // It leaves out the version that served before and all versions that a route still sends traffic to.
 // Newer versions belong to another deploy that runs at the same time, so it leaves them out as well.
 func (c *K8sClient) OldImages(ctx context.Context, params AppParams, deployed DeployedApp) ([]string, error) {
-	list, err := c.dynamic.Resource(revisionGVR).Namespace(params.Namespace).List(ctx, metav1.ListOptions{})
+	// Of all namespaces, as they share the repository
+	list, err := c.dynamic.Resource(revisionGVR).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list the versions of app %s: %w", params.Name, err)
 	}
 	revisions := list.Items
 
 	// Every deploy has its own image
-	i := slices.IndexFunc(revisions, func(r unstructured.Unstructured) bool { return slices.Contains(revisionImages(r), params.Image) })
+	i := slices.IndexFunc(revisions, func(r unstructured.Unstructured) bool {
+		return r.GetNamespace() == params.Namespace && slices.Contains(revisionImages(r), params.Image)
+	})
 	if i < 0 {
 		return nil, fmt.Errorf("the new version of app %s is gone", params.Name)
 	}
@@ -36,8 +39,8 @@ func (c *K8sClient) OldImages(ctx context.Context, params AppParams, deployed De
 	old, used := map[string]bool{}, map[string]bool{} // by tag
 	for _, revision := range revisions {
 		labels, isOld := revision.GetLabels(), false
-		if labels["serving.knative.dev/service"] == params.Name && labels["serving.knative.dev/routingState"] != "active" &&
-			revision.GetName() != deployed.PreviousVersion {
+		if revision.GetNamespace() == params.Namespace && labels["serving.knative.dev/service"] == params.Name &&
+			labels["serving.knative.dev/routingState"] != "active" && revision.GetName() != deployed.PreviousVersion {
 			number, err := revisionNumber(revision)
 			if err != nil {
 				return nil, err

@@ -32,7 +32,7 @@ func TestWaitForURL(t *testing.T) {
 }
 
 func TestStartAppDeletesOldImages(t *testing.T) {
-	const revision = `{"apiVersion":"serving.knative.dev/v1","kind":"Revision","metadata":{"name":"app-N","labels":{` +
+	const revision = `{"apiVersion":"serving.knative.dev/v1","kind":"Revision","metadata":{"name":"app-N","namespace":"apps","labels":{` +
 		`"serving.knative.dev/service":"app","serving.knative.dev/configurationGeneration":"N"}},"spec":{"containers":[{"image":"reg/unitune:TAG"}]}}`
 	tags := []string{"stable"} // by version, the first was not built by unitune
 	for range 3 {

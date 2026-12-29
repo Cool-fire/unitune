@@ -26,6 +26,9 @@ func TestOldImages(t *testing.T) {
 	active := v("1").(*unstructured.Unstructured)
 	unstructured.SetNestedField(active.Object, "active", "metadata", "labels", "serving.knative.dev/routingState")
 
+	elsewhere := v("1").(*unstructured.Unstructured).DeepCopy()
+	elsewhere.SetNamespace("other")
+
 	for name, tc := range map[string]struct {
 		revisions []runtime.Object
 		image     string // "" is the last revision's
@@ -43,6 +46,7 @@ func TestOldImages(t *testing.T) {
 		"other apps":              {revisions: []runtime.Object{revision("other", "other-1", "1", "reg/unitune:other"), v("2"), v("3")}, previous: "app-2"},
 		"image shared with other app": {revisions: []runtime.Object{revision("other", "other-1", "1", "reg/unitune:v1"), v("1"), v("2"), v("3")},
 			previous: "app-2"},
+		"image used in another namespace": {revisions: []runtime.Object{elsewhere, v("1"), v("2"), v("3")}, previous: "app-2"},
 		"other repositories and digests": {revisions: []runtime.Object{
 			revision("app", "app-1", "1", "reg/unitune-old:v1"), revision("app", "app-2", "2", "reg/unitune@sha256:12"),
 			revision("app", "app-3", "3", "reg/unitune:v3@sha256:12"), v("4"), v("5"),
