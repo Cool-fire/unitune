@@ -1,9 +1,17 @@
 package deploy
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/Cool-fire/unitune/pkg/k8s"
+	awssdk "github.com/aws/aws-sdk-go-v2/aws"
+	"k8s.io/client-go/rest"
 )
 
 func TestWaitForURL(t *testing.T) {
@@ -19,5 +27,70 @@ func TestWaitForURL(t *testing.T) {
 
 	if err := waitForURL(t.Context(), server.URL); err != nil || requests != 2 {
 		t.Errorf("got %v after %d requests, want an answer after 2", err, requests)
+	}
+}
+
+func TestStartAppDeletesOldImages(t *testing.T) {
+	const revision = `{"apiVersion":"serving.knative.dev/v1","kind":"Revision","metadata":{"name":"app-N","labels":{` +
+		`"serving.knative.dev/service":"app","serving.knative.dev/configurationGeneration":"N"}},"spec":{"containers":[{"image":"reg/unitune:vN"}]}}`
+	for name, tc := range map[string]struct {
+		works, denied bool
+		want          []string // what is sent to ECR
+	}{
+		"app works":                   {works: true, want: []string{`{"imageIds":[{"imageTag":"v1"}],"repositoryName":"unitune"}`}},
+		"not allowed, still deployed": {works: true, denied: true, want: []string{`{"imageIds":[{"imageTag":"v1"}],"repositoryName":"unitune"}`}},
+		"app does not start":          {works: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var deletes []string
+			var server *httptest.Server
+			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				service := func(version string) string {
+					return `{"apiVersion":"serving.knative.dev/v1","kind":"Service","metadata":{"name":"app","generation":3},"status":{"observedGeneration":3,"url":"` +
+						server.URL + `","latestCreatedRevisionName":"` + version + `","latestReadyRevisionName":"` + version + `","conditions":[{"type":"Ready","status":"True"}]}}`
+				}
+				switch {
+				case r.Header.Get("X-Amz-Target") != "":
+					body, _ := io.ReadAll(r.Body)
+					deletes = append(deletes, string(body))
+					if tc.denied {
+						w.WriteHeader(http.StatusBadRequest)
+						io.WriteString(w, `{"__type":"AccessDeniedException"}`)
+						return
+					}
+					io.WriteString(w, `{}`)
+				case r.Method == http.MethodPatch:
+					io.WriteString(w, service("app-2"))
+				case strings.HasSuffix(r.URL.Path, "/services/app") && tc.works:
+					io.WriteString(w, service("app-3"))
+				case strings.HasSuffix(r.URL.Path, "/services/app"):
+					w.WriteHeader(http.StatusNotFound)
+					io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`)
+				case strings.HasSuffix(r.URL.Path, "/revisions"):
+					var items []string
+					for _, number := range []string{"1", "2", "3"} {
+						items = append(items, strings.ReplaceAll(revision, "N", number))
+					}
+					io.WriteString(w, `{"apiVersion":"serving.knative.dev/v1","kind":"RevisionList","items":[`+strings.Join(items, ",")+`]}`)
+				}
+			}))
+			defer server.Close()
+			client, err := k8s.NewK8sClient(&rest.Config{Host: server.URL}, k8s.BuildNamespace)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := awssdk.Config{Region: "us-east-1", BaseEndpoint: &server.URL, Credentials: awssdk.CredentialsProviderFunc(func(context.Context) (awssdk.Credentials, error) {
+				return awssdk.Credentials{AccessKeyID: "a", SecretAccessKey: "b"}, nil
+			})}
+
+			err = startApp(t.Context(), client, cfg, k8s.AppParams{Name: "app", Namespace: "apps", Image: "reg/unitune:v3", Port: 80}, "unitune")
+			if (err == nil) != tc.works {
+				t.Errorf("got error %v", err)
+			}
+			if !slices.Equal(deletes, tc.want) {
+				t.Errorf("deleted %v, want %v", deletes, tc.want)
+			}
+		})
 	}
 }

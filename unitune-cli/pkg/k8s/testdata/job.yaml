@@ -24,7 +24,7 @@ spec:
       volumes:
         - name: build-context
           emptyDir:
-            sizeLimit: 10Gi # holds the archive and the extracted copy
+            sizeLimit: 50Gi # holds the archive and the extracted copy
         - name: docker-config
           emptyDir:
             sizeLimit: 10Mi

@@ -2,6 +2,8 @@ package deploy
 
 import (
 	"archive/tar"
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
@@ -115,6 +117,16 @@ func TestResolve(t *testing.T) {
 		t.Errorf("config file: got %+v, %v", got, err)
 	}
 
+	got, err = resolveIn(t, files, "--gpus", "2")
+	if err != nil || got.GPUs != 2 || got.GPUType != "t4" || got.CPU != 100 || got.Memory != 200 {
+		t.Errorf("gpus: got %+v, %v", got, err)
+	}
+	files["gpu.yaml"] = "gpus: 1\ngpu_type: a10G"
+	got, err = resolveIn(t, files, "--gpus", "2", "--gpu-type", "L4", "--config-file", "gpu.yaml")
+	if err != nil || got.GPUs != 1 || got.GPUType != "a10g" {
+		t.Errorf("gpus in the config file: got %+v, %v", got, err)
+	}
+
 	files["secrets.yaml"] = "secrets: [three]"
 	got, err = resolveIn(t, files, "--secret", "one", "--secret", "two")
 	if err != nil || !slices.Equal(got.Secrets, []string{"one", "two"}) {
@@ -132,6 +144,7 @@ func TestResolveRejects(t *testing.T) {
 		"sub/keep":     "",
 		"unknown.yaml": "max_scales: 7",
 		"name.yaml":    "name: My_App",
+		"no-gpu.yaml":  "gpus: 0",
 	}
 	for _, args := range [][]string{
 		{"--cpu", "0"},
@@ -141,6 +154,11 @@ func TestResolveRejects(t *testing.T) {
 		{"--min-scale", "4"},
 		{"--concurrency", "0"},
 		{"--concurrency", "1001"},
+		{"--gpus", "-1"},
+		{"--gpus", "9"},
+		{"--gpus", "1", "--gpu-type", "H100"},
+		{"--gpu-type", "T4"},
+		{"--gpus", "1", "--gpu-type", "T4", "--config-file", "no-gpu.yaml"},
 		{"--port", "65536"},
 		{"--dockerfile", "missing"},
 		{"--build-context", "sub"},
@@ -217,3 +235,28 @@ func TestBuildContextKeepsDockerfile(t *testing.T) {
 		t.Errorf("got %v, want %v", got, want)
 	}
 }
+
+// The tar in the BuildKit image reads the size of a file from the header itself, not from a PAX record
+func TestCopyArchiveKeepsSizeOfLargeFiles(t *testing.T) {
+	const size = 15 << 30
+	var header bytes.Buffer
+	if err := tar.NewWriter(&header).WriteHeader(&tar.Header{Name: "model.gguf", Mode: 0o644, Size: size, Format: tar.FormatPAX}); err != nil {
+		t.Fatal(err)
+	}
+	r, w := io.Pipe()
+	go func() { w.CloseWithError(copyArchive(w, io.MultiReader(&header, zeros{}))) }()
+	defer r.Close()
+
+	block := make([]byte, 512)
+	if _, err := io.ReadFull(r, block); err != nil {
+		t.Fatal(err)
+	}
+	field := block[124:136] // the first bit says that a binary number follows
+	if got := binary.BigEndian.Uint64(field[4:]); string(block[:10]) != "model.gguf" || field[0] != 0x80 || got != size {
+		t.Errorf("got size %d in field %x of %q", got, field, block[:20])
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }

@@ -264,6 +264,8 @@ export class EksStack extends cdk.Stack {
         {
           prefix: 'contexts/',
           expiration: cdk.Duration.days(7),
+          // The uploaded parts of a stopped deploy are not listed, but cost money
+          abortIncompleteMultipartUploadAfter: cdk.Duration.days(1),
         },
       ],
       removalPolicy: cdk.RemovalPolicy.DESTROY,

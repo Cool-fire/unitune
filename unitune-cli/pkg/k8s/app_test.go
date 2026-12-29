@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -87,6 +88,7 @@ func TestDeployApp(t *testing.T) {
 	ready := appStatus(2, "True", "", "app-2")
 	failed := appStatus(2, "False", "it crashed", "app-1")
 	oldReady := appStatus(1, "True", "", "app-1")
+	unstructured.SetNestedField(oldReady.Object, "app-1", "status", "latestCreatedRevisionName")
 	starting := appStatus(2, "Unknown", "still pulling", "app-1")
 
 	for name, tc := range map[string]struct {
@@ -101,7 +103,8 @@ func TestDeployApp(t *testing.T) {
 		"recovers from a short crash":  {statuses: []any{failed, failed, starting, ready}},
 		"a bad check is not a failure": {statuses: []any{errors.New("connection reset"), ready}},
 		"deleted":                      {statuses: []any{apierrors.NewNotFound(appGVR.GroupResource(), "true")}, wantErr: "not found"},
-		"keeps crashing":               {statuses: []any{starting}, restarts: 3, wantErr: "exit code 137", wantOut: "fake logs"},
+		"keeps crashing":               {statuses: []any{starting}, restarts: 3, wantErr: "raise --memory", wantOut: "fake logs"},
+		"out of memory":                {statuses: []any{failed}, restarts: 1, wantErr: "raise --memory", wantOut: "OOMKilled"},
 		"restarted once":               {statuses: []any{starting, ready}, restarts: 1},
 		"crashes, then works":          {statuses: []any{starting, ready}, restarts: 3},
 		"a newer deploy took over":     {statuses: []any{starting, appStatus(3, "True", "", "app-2")}, wantErr: "replaced by a newer"},
@@ -112,6 +115,9 @@ func TestDeployApp(t *testing.T) {
 				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: "apps", Labels: map[string]string{"serving.knative.dev/revision": "app-2"}}}
 				pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: appContainer, RestartCount: tc.restarts,
 					LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}}}}
+				if tc.restarts == 0 {
+					pod.Status.ContainerStatuses[0].LastTerminationState = corev1.ContainerState{}
+				}
 				dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
 				dynamicClient.PrependReactor("patch", "services", func(ktesting.Action) (bool, runtime.Object, error) {
 					return true, oldReady, nil
@@ -128,9 +134,9 @@ func TestDeployApp(t *testing.T) {
 				client := &K8sClient{clientset: fake.NewSimpleClientset(pod), dynamic: dynamicClient}
 
 				var out bytes.Buffer
-				url, err := client.DeployApp(t.Context(), &out, testApp)
-				if tc.wantErr == "" && (err != nil || url != "http://app") {
-					t.Errorf("got %q, %v", url, err)
+				got, err := client.DeployApp(t.Context(), &out, testApp)
+				if want := (DeployedApp{URL: "http://app", PreviousVersion: "app-1"}); tc.wantErr == "" && (err != nil || got != want) {
+					t.Errorf("got %+v, %v", got, err)
 				}
 				if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
 					t.Errorf("got error %v, want %q", err, tc.wantErr)
@@ -201,5 +207,150 @@ func TestEnsureAppAddress(t *testing.T) {
 				t.Errorf("domain = %v, want only %q", domain, tc.want)
 			}
 		})
+	}
+}
+
+func TestDeployAppRemembersPreviousVersion(t *testing.T) {
+	ready := appStatus(2, "True", "", "app-2")
+	for name, tc := range map[string]struct {
+		applied string // the version that works when the deploy starts
+		checks  []any
+		want    string
+	}{
+		"first deploy":                    {"", []any{appStatus(2, "Unknown", "", ""), ready}, ""},
+		"update":                          {"app-0", []any{appStatus(2, "Unknown", "", "app-0"), ready}, "app-0"},
+		"ready before its URL is":         {"app-0", []any{appStatus(2, "Unknown", "", "app-2"), ready}, "app-0"},
+		"ready at the first check":        {"app-0", []any{ready}, "app-0"},
+		"another deploy got ready before": {"app-0", []any{appStatus(1, "True", "", "app-1"), ready}, "app-1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := &K8sClient{clientset: fake.NewSimpleClientset(), dynamic: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())}
+				checks := 0
+				client.dynamic.(*dynamicfake.FakeDynamicClient).PrependReactor("*", "services", func(action ktesting.Action) (bool, runtime.Object, error) {
+					if action.GetVerb() == "patch" {
+						return true, appStatus(1, "True", "", tc.applied), nil
+					}
+					checks++
+					return true, tc.checks[min(checks, len(tc.checks))-1].(*unstructured.Unstructured), nil
+				})
+				if got, err := client.DeployApp(t.Context(), io.Discard, testApp); err != nil || got.PreviousVersion != tc.want {
+					t.Errorf("got %+v, %v; want %q", got, err, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestDeployGPUAppGivesUp(t *testing.T) {
+	gpuApp := testApp
+	gpuApp.GPUs, gpuApp.GPUType = 1, "t4"
+	for name, tc := range map[string]struct {
+		params AppParams
+		want   time.Duration
+	}{"cpu": {testApp, 15 * time.Minute}, "gpu": {gpuApp, 35 * time.Minute}} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+				dynamicClient.PrependReactor("*", "services", func(ktesting.Action) (bool, runtime.Object, error) {
+					return true, appStatus(2, "Unknown", "", ""), nil
+				})
+				client, start := &K8sClient{clientset: fake.NewSimpleClientset(), dynamic: dynamicClient}, time.Now()
+				if _, err := client.DeployApp(t.Context(), io.Discard, tc.params); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != tc.want {
+					t.Errorf("gave up after %s, want %s: %v", time.Since(start), tc.want, err)
+				}
+			})
+		})
+	}
+}
+
+func TestPodProgress(t *testing.T) {
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	event := func(second int, namespace, reason, message string, object corev1.ObjectReference) runtime.Object {
+		return &corev1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: reason + message, Namespace: namespace}, Reason: reason, Message: message, InvolvedObject: object,
+			Source: corev1.EventSource{Component: "karpenter"}, LastTimestamp: metav1.NewTime(created.Add(time.Duration(second) * time.Second)),
+		}
+	}
+	pod, gpuClaim := corev1.ObjectReference{UID: "pod"}, corev1.ObjectReference{Kind: "NodeClaim", Name: "gpu-abc"}
+	refused := event(5, "default", "InsufficientCapacityError", "VcpuLimitExceeded", gpuClaim)
+	planned := event(4, "apps", "Nominated", "Pod should schedule on: nodeclaim/gpu-abc", pod)
+	unschedulable := corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Message: "0/3 nodes"}}}
+	container := func(state, last corev1.ContainerState) corev1.PodStatus {
+		return corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "queue-proxy"}, {Name: appContainer, State: state, LastTerminationState: last}}}
+	}
+	waiting := func(reason, message string) corev1.ContainerState {
+		return corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason, Message: message}}
+	}
+	running := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+
+	for name, tc := range map[string]struct {
+		status corev1.PodStatus
+		events []runtime.Object
+		cpu    bool
+		want   string
+	}{
+		"nothing known":      {want: ""},
+		"cpu app, no place":  {status: unschedulable, cpu: true, want: "no machine is available yet: 0/3 nodes"},
+		"no word from it":    {status: unschedulable, want: "no GPU machine with 2 A10G is available yet: 0/3 nodes"},
+		"aws refuses":        {status: unschedulable, events: []runtime.Object{planned, refused}, want: "available yet: VcpuLimitExceeded"},
+		"refused, new try":   {status: unschedulable, events: []runtime.Object{refused, event(9, "apps", "Nominated", "again", pod)}, want: "available yet: one is starting"},
+		"karpenter gives up": {status: unschedulable, events: []runtime.Object{event(1, "apps", "FailedScheduling", "no instance type", pod)}, want: "available yet: no instance type"},
+		"events of others": {status: unschedulable, want: "0/3 nodes", events: []runtime.Object{
+			event(5, "default", "InsufficientCapacityError", "cpu", corev1.ObjectReference{Kind: "NodeClaim", Name: "default-abc"}),
+			event(-5, "default", "InsufficientCapacityError", "old", gpuClaim),
+			event(5, "apps", "FailedScheduling", "other", corev1.ObjectReference{UID: "other"}),
+		}},
+		"downloading":   {status: container(waiting("ContainerCreating", ""), corev1.ContainerState{}), want: "downloading the image"},
+		"bad image":     {status: container(waiting("ErrImagePull", "not found"), corev1.ContainerState{}), want: "ErrImagePull: not found"},
+		"starting":      {status: container(running, corev1.ContainerState{}), want: "answers on port 8080"},
+		"out of memory": {status: container(running, corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled"}}), want: "200 MiB of memory and was stopped (OOMKilled): raise --memory"},
+		"crashed":       {status: container(waiting("CrashLoopBackOff", ""), corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "Error", ExitCode: 3}}), want: "stopped (Error, exit code 3)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			params := testApp
+			if !tc.cpu {
+				params.GPUs, params.GPUType = 2, "a10g"
+			}
+			client := &K8sClient{clientset: fake.NewSimpleClientset(tc.events...)}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: "apps", UID: "pod", CreationTimestamp: metav1.NewTime(created)}, Status: tc.status}
+			if got := client.podProgress(t.Context(), pod, params); (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRenderGPUApp(t *testing.T) {
+	params := testApp
+	params.GPUs, params.GPUType = 2, "a10g"
+	got, err := RenderAppYAML(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile("testdata/gpu_app.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Errorf("got:\n%s", got)
+	}
+}
+
+func TestPrepareGPUAppOnOldCluster(t *testing.T) {
+	serving := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "operator.knative.dev/v1beta1", "kind": "KnativeServing",
+		"metadata": map[string]any{"name": knativeNamespace, "namespace": knativeNamespace},
+		"spec":     map[string]any{"config": map[string]any{"domain": map[string]any{"example.com": ""}}},
+	}}
+	dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), serving)
+	dynamicClient.PrependReactor("patch", "namespaces", func(ktesting.Action) (bool, runtime.Object, error) { return true, serving, nil })
+	dynamicClient.PrependReactor("patch", "services", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("validation failed: must not set the field(s): spec.template.spec.nodeSelector")
+	})
+	params := testApp
+	params.GPUs, params.GPUType = 1, "t4"
+	if err := (&K8sClient{dynamic: dynamicClient}).PrepareApp(t.Context(), io.Discard, params); err == nil || !strings.Contains(err.Error(), "unitune configure") {
+		t.Errorf("got %v", err)
 	}
 }

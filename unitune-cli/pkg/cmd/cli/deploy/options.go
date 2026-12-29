@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,7 +20,10 @@ import (
 const (
 	defaultPort    = 80
 	maxConcurrency = 1000 // Knative's limit
+	maxGPUs        = 8    // in the largest machine
 )
+
+var gpuTypes = []string{"t4", "a10g", "l4", "l40s"} // the first is the default
 
 // AppSettings can be set with flags and in the config file, which wins
 type AppSettings struct {
@@ -29,6 +33,8 @@ type AppSettings struct {
 	MinScale     int           `json:"min_scale"`
 	MaxScale     int           `json:"max_scale"`
 	Concurrency  int           `json:"concurrency"`
+	GPUs         int           `json:"gpus"`
+	GPUType      string        `json:"gpu_type"` // lower case after resolve
 	Port         int           `json:"port"`
 	Dockerfile   string        `json:"dockerfile"`
 	BuildContext string        `json:"build_context"`
@@ -42,6 +48,8 @@ func (s *AppSettings) bindFlags(fs *pflag.FlagSet) {
 	fs.IntVar(&s.MinScale, "min-scale", 0, "Fewest copies to keep running (0 stops the app when it is idle)")
 	fs.IntVar(&s.MaxScale, "max-scale", 3, "Most copies to run")
 	fs.IntVar(&s.Concurrency, "concurrency", 100, "Requests one copy handles at the same time")
+	fs.IntVar(&s.GPUs, "gpus", 0, "GPUs per copy, up to 8")
+	fs.StringVar(&s.GPUType, "gpu-type", "", "Type of GPU: T4, A10G, L4 or L40S (default T4)")
 	fs.IntVar(&s.Port, "port", 0, "Port the app listens on (default: EXPOSE in the Dockerfile, else 80)")
 	fs.StringVar(&s.Dockerfile, "dockerfile", "", "Path to the Dockerfile (default: Dockerfile in the build context)")
 	fs.StringVar(&s.BuildContext, "build-context", ".", "Folder to build")
@@ -75,6 +83,9 @@ func (s *AppSettings) resolve(configFile string) error {
 		if s.Port, err = exposedPort(content); err != nil {
 			return err
 		}
+	}
+	if s.GPUType = strings.ToLower(s.GPUType); s.GPUType == "" && s.GPUs > 0 {
+		s.GPUType = gpuTypes[0]
 	}
 	return s.validate()
 }
@@ -135,6 +146,12 @@ func (s *AppSettings) validate() error {
 		return fmt.Errorf("min-scale (%d) cannot be more than max-scale (%d)", s.MinScale, s.MaxScale)
 	case s.Concurrency < 1 || s.Concurrency > maxConcurrency:
 		return fmt.Errorf("concurrency must be between 1 and %d, got %d", maxConcurrency, s.Concurrency)
+	case s.GPUs < 0 || s.GPUs > maxGPUs:
+		return fmt.Errorf("gpus must be between 0 and %d, got %d", maxGPUs, s.GPUs)
+	case s.GPUs == 0 && s.GPUType != "":
+		return errors.New("gpu-type needs gpus: add --gpus 1")
+	case s.GPUs > 0 && !slices.Contains(gpuTypes, s.GPUType):
+		return fmt.Errorf("gpu-type must be one of %s, got %q", strings.ToUpper(strings.Join(gpuTypes, ", ")), s.GPUType)
 	case s.Port < 1 || s.Port > 65535:
 		return fmt.Errorf("port must be between 1 and 65535, got %d", s.Port)
 	}

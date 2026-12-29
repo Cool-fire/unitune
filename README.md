@@ -20,6 +20,8 @@ The app is named after the folder. Deploying the same name again updates that ap
 | `--memory` | `200` | Memory per copy, in MiB |
 | `--min-scale`, `--max-scale` | `0`, `3` | Fewest and most copies |
 | `--concurrency` | `100` | Requests one copy handles at the same time |
+| `--gpus` | `0` | [GPUs](#gpu-machines) per copy, up to 8 |
+| `--gpu-type` | `T4` | `T4`, `A10G`, `L4` or `L40S` |
 | `--port` | `EXPOSE`, else `80` | Port the app listens on |
 | `--dockerfile` | `Dockerfile` in the build context | Must be inside the build context |
 | `--build-context` | `.` | Folder to build |
@@ -36,6 +38,8 @@ memory: 512
 min_scale: 0
 max_scale: 5
 concurrency: 50
+gpus: 1 # only for an app that needs a GPU: it costs money while the app runs
+gpu_type: A10G
 port: 8080
 dockerfile: ./Dockerfile
 build_context: .
@@ -76,6 +80,9 @@ RUN --mount=type=secret,id=HUGGING_FACE_HUB_TOKEN \
 - An idle app stops. The next request waits while it starts, which can take a minute or two if it needs a new machine. `--min-scale 1` avoids that, but keeps a machine running.
 - A request can take at most 5 minutes.
 - If a new version fails to start, the previous one keeps serving.
+- After a successful deploy, the app's old images are deleted, except the one that served before. That needs the AWS permission
+  `ecr:BatchDeleteImage`; without it, the deploy only prints a warning.
+- Files an app saves are lost when its copy stops.
 - The URLs rely on [sslip.io](https://sslip.io), a public DNS service.
 - The load balancer that all apps share costs money even without apps.
 
@@ -83,11 +90,32 @@ RUN --mount=type=secret,id=HUGGING_FACE_HUB_TOKEN \
 
 `unitune configure` also prepares the cluster for GPU machines: AWS `g4dn` (T4), `g5` (A10G), `g6` (L4) and `g6e` (L40S).
 None runs, and none costs anything, until an app asks for a GPU. An empty one is removed after about a minute.
-`unitune deploy` cannot ask for a GPU yet.
+
+To serve a model, put it in the image, for example with `COPY my-model /models` in the `Dockerfile`, and ask for a GPU:
+
+```bash
+unitune deploy --gpus 1 --gpu-type T4 --cpu 3000 --memory 12000
+```
+
+`--cpu` and `--memory` keep their small defaults, which are too little for most models.
+If the app runs out of memory, `unitune deploy` says so.
+
+| | T4 | L4 | A10G | L40S |
+|---|---|---|---|---|
+| Cost per hour while the smallest machine runs, in `us-east-1` | from $0.53 | from $0.80 | from $1.01 | from $1.86 |
 
 - **Existing cluster:** run `unitune configure` again.
 - **AWS limit:** new AWS accounts often may not start any GPU machine. In the AWS console, open Service Quotas > Amazon EC2 and
-  request more of "Running On-Demand G and VT instances". It counts vCPUs: the smallest GPU machine needs 4, one with 8 GPUs up to 192.
+  request more of "Running On-Demand G and VT instances". It counts vCPUs: 1 GPU needs 4, 2 to 4 need 48, and 5 to 8 need 96 (T4) or 192.
+  `unitune deploy` checks this first, if you have the permission `servicequotas:GetServiceQuota`.
+- **2 or 3 GPUs cost the same as 4,** and 5 to 7 the same as 8, as no machine has these numbers.
+- **Idle apps:** a GPU app stops after 15 minutes without requests, other apps after about 1.5. `--min-scale 1` on a T4 costs about $380 a month.
+- **First request after that:** it can fail, as a request takes at most 5 minutes and a large image takes a while to download. Try again once the app is up.
+- **Updates** need a second GPU, and room in the AWS limit, while the old version still serves.
+- **A version that does not start** can keep its machine running for up to about 30 minutes. Stopping `unitune deploy` does not end it sooner.
+- **Large models:** up to about 15 GB is what this is made for. Every deploy uploads the model again: 15 GB at 50 Mbit/s take about 40 minutes.
+  Raise `--timeout` if the build takes longer than an hour.
+- **Image storage** costs about $0.10 per GB a month, so up to $5 for the two images of 25 GB that are kept.
 
 To look around on a running GPU machine, find its id and open a shell. This needs the AWS CLI with its
 [Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html).
