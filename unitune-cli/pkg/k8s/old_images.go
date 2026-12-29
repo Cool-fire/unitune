@@ -13,27 +13,14 @@ import (
 )
 
 // OldImages returns the tags of the images that only older versions of a deployed app use.
-// It leaves out the version that served before and all versions that still get traffic. Newer versions
-// belong to another deploy that runs at the same time, so it leaves them out as well.
+// It leaves out the version that served before and all versions that a route still sends traffic to.
+// Newer versions belong to another deploy that runs at the same time, so it leaves them out as well.
 func (c *K8sClient) OldImages(ctx context.Context, params AppParams, deployed DeployedApp) ([]string, error) {
 	list, err := c.dynamic.Resource(revisionGVR).Namespace(params.Namespace).List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list the versions of app %s: %w", params.Name, err)
 	}
 	revisions := list.Items
-	app, err := c.dynamic.Resource(appGVR).Namespace(params.Namespace).Get(ctx, params.Name, metav1.GetOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("failed to read app %s: %w", params.Name, err)
-	}
-	keep := []string{deployed.PreviousVersion}
-	for _, field := range []string{"spec", "status"} {
-		traffic, _, _ := unstructured.NestedSlice(app.Object, field, "traffic")
-		for _, target := range traffic {
-			target, _ := target.(map[string]any)
-			name, _ := target["revisionName"].(string)
-			keep = append(keep, name)
-		}
-	}
 
 	// Every deploy has its own image
 	i := slices.IndexFunc(revisions, func(r unstructured.Unstructured) bool { return slices.Contains(revisionImages(r), params.Image) })
@@ -45,23 +32,30 @@ func (c *K8sClient) OldImages(ctx context.Context, params AppParams, deployed De
 		return nil, err
 	}
 
-	repository := params.Image[:strings.LastIndex(params.Image, ":")+1]
+	repository := params.Image[:strings.LastIndex(params.Image, ":")]
 	old, used := map[string]bool{}, map[string]bool{} // by tag
 	for _, revision := range revisions {
-		tags := used
-		if revision.GetLabels()["serving.knative.dev/service"] == params.Name && !slices.Contains(keep, revision.GetName()) {
+		labels, isOld := revision.GetLabels(), false
+		if labels["serving.knative.dev/service"] == params.Name && labels["serving.knative.dev/routingState"] != "active" &&
+			revision.GetName() != deployed.PreviousVersion {
 			number, err := revisionNumber(revision)
 			if err != nil {
 				return nil, err
 			}
-			if number < current {
-				tags = old
-			}
+			isOld = number < current
 		}
 		for _, image := range revisionImages(revision) {
-			// Leaves out digests, which several tags can share
-			if tag, ok := strings.CutPrefix(image, repository); ok && !strings.Contains(tag, "@") {
-				tags[tag] = true
+			name, _, byDigest := strings.Cut(image, "@")
+			tag, tagged := strings.CutPrefix(name, repository+":")
+			switch {
+			case name != repository && !tagged: // in another repository
+			case byDigest && isOld:
+			case byDigest: // it may be the same image as one of the tags, and would go with the last tag
+				return nil, fmt.Errorf("%s uses an image by its digest, so none are deleted", revision.GetName())
+			case isOld:
+				old[tag] = true
+			default:
+				used[tag] = true
 			}
 		}
 	}

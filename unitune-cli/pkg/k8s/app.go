@@ -32,7 +32,6 @@ const (
 	appFailureGrace     = 10 * time.Second // an app that recovers this quickly has not failed
 	appMaxRestarts      = 3                // reached in about a minute
 	appContainer        = "user-container" // the name Knative gives it
-	gpuNodePool         = "gpu"            // from the karpenter-config chart
 	failedLogsTimeout   = 10 * time.Second
 	failedLogsTailLines = 20
 )
@@ -387,15 +386,14 @@ func (c *K8sClient) karpenterReason(ctx context.Context, pod *corev1.Pod, other 
 		return found
 	}
 	isPod := func(object corev1.ObjectReference) bool { return object.UID == pod.UID }
-	// AWS refused a machine. Its record is deleted right away, so only the event is left
-	refused := newest(metav1.NamespaceDefault, "InsufficientCapacityError", func(object corev1.ObjectReference) bool {
-		return object.Kind == "NodeClaim" && strings.HasPrefix(object.Name, gpuNodePool+"-")
-	})
-	planned := newest(pod.Namespace, "Nominated", isPod)
-	switch {
-	case refused.Message != "" && !refused.LastTimestamp.Time.Before(planned.LastTimestamp.Time):
-		return refused.Message
-	case planned.Message != "":
+	if planned := newest(pod.Namespace, "Nominated", isPod); planned.Message != "" {
+		// AWS can refuse the planned machine. Karpenter then deletes its NodeClaim right away, so only the event is left
+		refused := newest(metav1.NamespaceDefault, "InsufficientCapacityError", func(object corev1.ObjectReference) bool {
+			return object.Name != "" && strings.Contains(planned.Message, "nodeclaim/"+object.Name)
+		})
+		if refused.Message != "" {
+			return refused.Message
+		}
 		return "one is starting"
 	}
 	if unschedulable := newest(pod.Namespace, "FailedScheduling", isPod); unschedulable.Message != "" {

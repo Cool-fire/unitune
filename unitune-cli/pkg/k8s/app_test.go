@@ -294,12 +294,13 @@ func TestPodProgress(t *testing.T) {
 		"cpu app, no place":  {status: unschedulable, cpu: true, want: "no machine is available yet: 0/3 nodes"},
 		"no word from it":    {status: unschedulable, want: "no GPU machine with 2 A10G is available yet: 0/3 nodes"},
 		"aws refuses":        {status: unschedulable, events: []runtime.Object{planned, refused}, want: "available yet: VcpuLimitExceeded"},
-		"refused, new try":   {status: unschedulable, events: []runtime.Object{refused, event(9, "apps", "Nominated", "again", pod)}, want: "available yet: one is starting"},
+		"refused, new try":   {status: unschedulable, events: []runtime.Object{refused, planned, event(9, "apps", "Nominated", "Pod should schedule on: nodeclaim/gpu-def", pod)}, want: "available yet: one is starting"},
 		"karpenter gives up": {status: unschedulable, events: []runtime.Object{event(1, "apps", "FailedScheduling", "no instance type", pod)}, want: "available yet: no instance type"},
 		"events of others": {status: unschedulable, want: "0/3 nodes", events: []runtime.Object{
-			event(5, "default", "InsufficientCapacityError", "cpu", corev1.ObjectReference{Kind: "NodeClaim", Name: "default-abc"}),
-			event(-5, "default", "InsufficientCapacityError", "old", gpuClaim),
-			event(5, "apps", "FailedScheduling", "other", corev1.ObjectReference{UID: "other"}),
+			refused, event(5, "apps", "FailedScheduling", "other", corev1.ObjectReference{UID: "other"}),
+		}},
+		"aws refuses another app": {status: unschedulable, want: "one is starting", events: []runtime.Object{
+			planned, event(6, "default", "InsufficientCapacityError", "other", corev1.ObjectReference{Kind: "NodeClaim", Name: "gpu-xyz"}),
 		}},
 		"downloading":   {status: container(waiting("ContainerCreating", ""), corev1.ContainerState{}), want: "downloading the image"},
 		"bad image":     {status: container(waiting("ErrImagePull", "not found"), corev1.ContainerState{}), want: "ErrImagePull: not found"},

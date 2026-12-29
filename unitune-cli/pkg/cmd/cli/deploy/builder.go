@@ -36,7 +36,10 @@ type BuilderConfig struct {
 	Secrets    []string
 }
 
-var invalidTagChars = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
+var (
+	invalidTagChars = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
+	builtTag        = regexp.MustCompile(`-\d{14}-[a-z0-9]{8}$`) // ends in a build ID, so imageTag made it
+)
 
 // newBuildID returns the current time plus random characters, so builds started in the same second differ
 func newBuildID() string {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -32,13 +33,21 @@ func TestWaitForURL(t *testing.T) {
 
 func TestStartAppDeletesOldImages(t *testing.T) {
 	const revision = `{"apiVersion":"serving.knative.dev/v1","kind":"Revision","metadata":{"name":"app-N","labels":{` +
-		`"serving.knative.dev/service":"app","serving.knative.dev/configurationGeneration":"N"}},"spec":{"containers":[{"image":"reg/unitune:vN"}]}}`
+		`"serving.knative.dev/service":"app","serving.knative.dev/configurationGeneration":"N"}},"spec":{"containers":[{"image":"reg/unitune:TAG"}]}}`
+	tags := []string{"stable"} // by version, the first was not built by unitune
+	for range 3 {
+		tag, err := imageTag("/src/app", newBuildID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tags = append(tags, tag)
+	}
 	for name, tc := range map[string]struct {
 		works, denied bool
 		want          []string // what is sent to ECR
 	}{
-		"app works":                   {works: true, want: []string{`{"imageIds":[{"imageTag":"v1"}],"repositoryName":"unitune"}`}},
-		"not allowed, still deployed": {works: true, denied: true, want: []string{`{"imageIds":[{"imageTag":"v1"}],"repositoryName":"unitune"}`}},
+		"app works":                   {works: true, want: []string{`{"imageIds":[{"imageTag":"` + tags[1] + `"}],"repositoryName":"unitune"}`}},
+		"not allowed, still deployed": {works: true, denied: true, want: []string{`{"imageIds":[{"imageTag":"` + tags[1] + `"}],"repositoryName":"unitune"}`}},
 		"app does not start":          {works: false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -69,8 +78,8 @@ func TestStartAppDeletesOldImages(t *testing.T) {
 					io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`)
 				case strings.HasSuffix(r.URL.Path, "/revisions"):
 					var items []string
-					for _, number := range []string{"1", "2", "3"} {
-						items = append(items, strings.ReplaceAll(revision, "N", number))
+					for number, tag := range tags {
+						items = append(items, strings.NewReplacer("N", strconv.Itoa(number), "TAG", tag).Replace(revision))
 					}
 					io.WriteString(w, `{"apiVersion":"serving.knative.dev/v1","kind":"RevisionList","items":[`+strings.Join(items, ",")+`]}`)
 				}
@@ -84,7 +93,7 @@ func TestStartAppDeletesOldImages(t *testing.T) {
 				return awssdk.Credentials{AccessKeyID: "a", SecretAccessKey: "b"}, nil
 			})}
 
-			err = startApp(t.Context(), client, cfg, k8s.AppParams{Name: "app", Namespace: "apps", Image: "reg/unitune:v3", Port: 80}, "unitune")
+			err = startApp(t.Context(), client, cfg, k8s.AppParams{Name: "app", Namespace: "apps", Image: "reg/unitune:" + tags[3], Port: 80}, "unitune")
 			if (err == nil) != tc.works {
 				t.Errorf("got error %v", err)
 			}

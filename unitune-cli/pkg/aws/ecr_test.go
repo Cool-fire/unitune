@@ -35,18 +35,21 @@ func TestDeleteImages(t *testing.T) {
 					}
 					deleted = append(deleted, id["imageTag"])
 				}
-				return 200, `{"failures":[` + tc.failure + `]}`
+				return 200, `{"imageIds":[{"imageTag":"v0"}],"failures":[` + tc.failure + `]}`
 			})
-			err := DeleteImages(t.Context(), cfg, "unitune", tags)
+			count, err := DeleteImages(t.Context(), cfg, "unitune", tags)
 			if (tc.wantErr == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
 				t.Errorf("got %v, want %q", err, tc.wantErr)
+			}
+			if count != 2 { // one per request
+				t.Errorf("counted %d", count)
 			}
 			if strings.Join(deleted, " ") != strings.Join(tags, " ") {
 				t.Errorf("deleted %v", deleted)
 			}
 		})
 	}
-	if err := DeleteImages(t.Context(), aws.Config{}, "unitune", nil); err != nil { // sends nothing
+	if _, err := DeleteImages(t.Context(), aws.Config{}, "unitune", nil); err != nil { // sends nothing
 		t.Error(err)
 	}
 }
