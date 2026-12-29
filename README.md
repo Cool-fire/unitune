@@ -51,3 +51,27 @@ Good to know:
 - If a new version fails to start, the previous one keeps serving.
 - The URLs rely on [sslip.io](https://sslip.io), a public DNS service.
 - The load balancer that all apps share costs money even without apps.
+
+## GPU machines
+
+`unitune configure` also prepares the cluster for GPU machines: AWS `g4dn` (T4), `g5` (A10G), `g6` (L4) and `g6e` (L40S).
+None runs, and none costs anything, until an app asks for a GPU. An empty one is removed after about a minute.
+`unitune deploy` cannot ask for a GPU yet.
+
+- **Existing cluster:** run `unitune configure` again.
+- **AWS limit:** new AWS accounts often may not start any GPU machine. In the AWS console, open Service Quotas > Amazon EC2 and
+  request more of "Running On-Demand G and VT instances". It counts vCPUs: the smallest GPU machine needs 4, one with 8 GPUs up to 192.
+
+To look around on a running GPU machine, find its id and open a shell. This needs the AWS CLI with its
+[Session Manager plugin](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html).
+
+```bash
+aws ec2 describe-instances --query 'Reservations[].Instances[].InstanceId' --output text \
+  --filters Name=tag:karpenter.sh/nodepool,Values=gpu Name=instance-state-name,Values=running
+aws ssm start-session --target <instance-id>
+
+# then, in that shell
+nvidia-smi                    # the GPU, its driver and what uses it
+sudo journalctl -u kubelet -e # why a pod does not start
+df -h                         # free disk space
+```
