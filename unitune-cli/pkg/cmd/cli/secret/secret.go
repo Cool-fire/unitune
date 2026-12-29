@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/Cool-fire/unitune/pkg/aws"
@@ -12,6 +13,9 @@ import (
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
+
+// Knative sets these in every app, so a secret could not
+var knativeVariables = []string{"PORT", "K_SERVICE", "K_CONFIGURATION", "K_REVISION"}
 
 func connect() (*k8s.K8sClient, error) {
 	cfg, err := aws.GetAwsConfig()
@@ -34,6 +38,9 @@ func parseValues(args []string, ask func(key string) (string, error)) (map[strin
 		key, _, _ := strings.Cut(arg, "=")
 		if len(validation.IsCIdentifier(key)) > 0 {
 			return nil, fmt.Errorf("key number %d cannot be the name of an environment variable: use letters, digits and _, and do not start with a digit", i+1)
+		}
+		if slices.Contains(knativeVariables, key) {
+			return nil, fmt.Errorf("the key %s is reserved: Knative sets it for every app", key)
 		}
 		if _, ok := data[key]; ok {
 			return nil, fmt.Errorf("key number %d is there twice", i+1)
@@ -75,7 +82,12 @@ func askValue(key string) (string, error) {
 		}).
 		Value(&value).
 		Run()
-	return strings.TrimSpace(value), err // a pasted value often ends in a line break
+	// A pasted line break arrives as a space
+	trimmed := strings.TrimSpace(value)
+	if trimmed != value {
+		fmt.Printf("Removed the spaces around the value of %s. To keep them, set it as an environment variable instead.\n", key)
+	}
+	return trimmed, err
 }
 
 func newCreateCommand() *cobra.Command {

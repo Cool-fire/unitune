@@ -21,6 +21,7 @@ func TestParseValues(t *testing.T) {
 		"only a value":        {"topsecret/=="},
 		"no key":              {"=topsecret"},
 		"same key twice":      {"A=topsecret", "A=topsecret"},
+		"set by Knative":      {"PORT=topsecret"},
 		"empty":               {"A="},
 		"no terminal":         {"ASKED"},
 	} {
