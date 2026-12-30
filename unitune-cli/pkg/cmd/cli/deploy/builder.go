@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Cool-fire/unitune/pkg/aws"
 	"github.com/Cool-fire/unitune/pkg/k8s"
 )
 
@@ -37,12 +38,10 @@ type BuilderConfig struct {
 	Nydus      bool
 }
 
-var (
-	invalidTagChars = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
-	builtTag        = regexp.MustCompile(`-\d{14}-[a-z0-9]{8}$`) // ends in a build ID, so imageTag made it
-)
+var invalidTagChars = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)
 
-// newBuildID returns the current time plus random characters, so builds started in the same second differ
+// newBuildID returns the current time plus random characters, so builds started in the same second differ.
+// The clean-up of images knows its own by this format, see builtTag in the k8s package.
 func newBuildID() string {
 	return time.Now().Format("20060102150405") + "-" + strings.ToLower(rand.Text()[:8])
 }
@@ -74,7 +73,7 @@ func buildJobParams(cfg BuilderConfig) (k8s.BuildKitJobParams, error) {
 		ServiceAccountName: defaultServiceAccount,
 		S3Bucket:           cfg.S3Bucket,
 		S3Key:              cfg.S3Key,
-		ECRRegistry:        fmt.Sprintf("%s.dkr.ecr.%s.amazonaws.com", cfg.AccountID, cfg.Region),
+		ECRRegistry:        aws.ECRRegistry(cfg.AccountID, cfg.Region),
 		ImageName:          cfg.ImageName,
 		ImageTag:           tag,
 		Dockerfile:         cfg.Dockerfile,

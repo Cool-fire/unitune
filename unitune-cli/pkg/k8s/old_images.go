@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,16 +13,17 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
+// builtTag matches the tags that `unitune deploy` makes, which end in a build ID
+var builtTag = regexp.MustCompile(`-\d{14}-[a-z0-9]{8}$`)
+
 // OldImages returns the tags of the images that only older versions of a deployed app use.
-// It leaves out the version that served before and all versions that a route still sends traffic to.
+// It leaves out images that unitune did not build, the version that served before and all versions that a route still sends traffic to.
 // Newer versions belong to another deploy that runs at the same time, so it leaves them out as well.
 func (c *K8sClient) OldImages(ctx context.Context, params AppParams, deployed DeployedApp) ([]string, error) {
-	// Of all namespaces, as they share the repository
-	list, err := c.dynamic.Resource(revisionGVR).List(ctx, metav1.ListOptions{})
+	revisions, err := c.revisions(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list the versions of app %s: %w", params.Name, err)
+		return nil, err
 	}
-	revisions := list.Items
 
 	// Every deploy has its own image
 	i := slices.IndexFunc(revisions, func(r unstructured.Unstructured) bool {
@@ -35,8 +37,8 @@ func (c *K8sClient) OldImages(ctx context.Context, params AppParams, deployed De
 		return nil, err
 	}
 
-	repository := params.Image[:strings.LastIndex(params.Image, ":")]
-	old, used := map[string]bool{}, map[string]bool{} // by tag
+	var old []string
+	var others []unstructured.Unstructured
 	for _, revision := range revisions {
 		labels, isOld := revision.GetLabels(), false
 		if revision.GetNamespace() == params.Namespace && labels["serving.knative.dev/service"] == params.Name &&
@@ -47,23 +49,47 @@ func (c *K8sClient) OldImages(ctx context.Context, params AppParams, deployed De
 			}
 			isOld = number < current
 		}
+		if isOld {
+			old = append(old, revisionImages(revision)...)
+		} else {
+			others = append(others, revision)
+		}
+	}
+	return unusedTags(params.Image[:strings.LastIndex(params.Image, ":")], old, others)
+}
+
+// unusedTags returns the tags of the images that unitune built in this repository and that none of the revisions uses.
+// Every image that a command deletes has passed this check.
+func unusedTags(repository string, images []string, revisions []unstructured.Unstructured) ([]string, error) {
+	unused := map[string]bool{}
+	for _, image := range images {
+		if tag, ok := strings.CutPrefix(image, repository+":"); ok && builtTag.MatchString(tag) {
+			unused[tag] = true
+		}
+	}
+	for _, revision := range revisions {
 		for _, image := range revisionImages(revision) {
 			name, _, byDigest := strings.Cut(image, "@")
 			tag, tagged := strings.CutPrefix(name, repository+":")
-			switch {
-			case name != repository && !tagged: // in another repository
-			case byDigest && isOld:
-			case byDigest: // it may be the same image as one of the tags, and would go with the last tag
-				return nil, fmt.Errorf("%s uses an image by its digest, so none are deleted", revision.GetName())
-			case isOld:
-				old[tag] = true
-			default:
-				used[tag] = true
+			if name != repository && !tagged { // in another repository
+				continue
 			}
+			if byDigest { // it may be the same image as one of the tags, and would go with the last tag
+				return nil, fmt.Errorf("%s uses an image by its digest, so none are deleted", revision.GetName())
+			}
+			delete(unused, tag)
 		}
 	}
-	maps.DeleteFunc(old, func(tag string, _ bool) bool { return used[tag] })
-	return slices.Sorted(maps.Keys(old)), nil
+	return slices.Sorted(maps.Keys(unused)), nil
+}
+
+// revisions returns the versions of all apps in all namespaces, as they share the image registry
+func (c *K8sClient) revisions(ctx context.Context) ([]unstructured.Unstructured, error) {
+	list, err := c.dynamic.Resource(revisionGVR).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the versions of all apps: %w", err)
+	}
+	return list.Items, nil
 }
 
 func revisionImages(revision unstructured.Unstructured) []string {

@@ -75,6 +75,39 @@ RUN --mount=type=secret,id=HUGGING_FACE_HUB_TOKEN \
 - Creating a secret again replaces it with all its keys. Running copies keep the old value until they restart, and a new deploy uses the new one.
 - Anyone with admin access to the cluster can read the secrets.
 
+### Manage your apps
+
+```bash
+unitune deployment list                # every app, what it is doing and its URL
+unitune deployment describe my-app     # status, settings, and what is wrong
+unitune deployment logs my-app         # the last 100 lines of each copy, -f keeps following
+unitune deployment delete my-app       # the app and its images, --yes skips the question
+```
+
+```
+NAME      STATUS                  COPIES  GPU   URL
+my-model  Running, update failed  1       1 T4  http://my-model.unitune-apps.1.2.3.4.sslip.io
+my-site   Idle                    0       -     http://my-site.unitune-apps.1.2.3.4.sslip.io
+```
+
+| Status | Meaning |
+|---|---|
+| `Running` | It works and has at least one copy |
+| `Idle` | It works, but has no copy because nobody uses it |
+| `Starting`, `Updating` | A copy or a new version is not ready yet. While `Updating`, the version before still serves |
+| `Failed` | No version works |
+| `Crashing` | It worked, but its copies keep stopping |
+| `..., update failed` | The newest version does not work, so the one before keeps serving |
+
+- **Copies** that start or crash count too, as they cost money. Copies that are stopping do not count.
+- **Logs disappear with their copy.** An idle app has none, and unitune stores none. `logs` does not start the app: open its URL first.
+- **Several copies:** each log line starts with its copy, such as `[00002-x7k9q]`: version 2, and a random name.
+- **`logs -f`** goes on by itself after a lost connection or a restart of the app. If an app restarts twice within seconds, lines in between can be missing.
+- **`delete` cannot be undone.** It also deletes the app's images, except those that another app uses or that unitune did not build.
+  That needs the AWS permission `ecr:BatchDeleteImage`. If it fails, `delete` prints the images that are left, as no later command finds them.
+- **Secrets stay.** Delete them with `unitune secret delete`.
+- **An app that is being deployed** while you delete it comes back once its build is done.
+
 ### Good to know
 
 - Anyone with the URL can use the app, over plain HTTP.

@@ -3,6 +3,7 @@ package unitune
 import (
 	"github.com/Cool-fire/unitune/pkg/cmd/cli/configure"
 	"github.com/Cool-fire/unitune/pkg/cmd/cli/deploy"
+	"github.com/Cool-fire/unitune/pkg/cmd/cli/deployment"
 	"github.com/Cool-fire/unitune/pkg/cmd/cli/destroy"
 	"github.com/Cool-fire/unitune/pkg/cmd/cli/secret"
 	"github.com/spf13/cobra"
@@ -24,6 +25,7 @@ Unitune provisions optimized Kubernetes clusters with:
 		configure.NewCommand(),
 		destroy.NewCommand(),
 		deploy.AddCommand(),
+		deployment.NewCommand(),
 		secret.NewCommand(),
 	)
 

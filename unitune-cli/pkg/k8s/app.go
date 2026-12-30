@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
 )
 
@@ -52,6 +53,14 @@ type AppParams struct {
 	Port        int
 	Readiness   *corev1.Probe
 	Secrets     []string
+}
+
+// ValidateAppName checks a name against the rules of Kubernetes
+func ValidateAppName(name string) error {
+	if errs := validation.IsDNS1035Label(name); len(errs) > 0 {
+		return fmt.Errorf("invalid app name %q: %s", name, strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 // RenderAppYAML renders the Knative Service that runs the app

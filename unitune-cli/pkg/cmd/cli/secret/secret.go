@@ -17,18 +17,6 @@ import (
 // Knative sets these in every app, so a secret could not
 var knativeVariables = []string{"PORT", "K_SERVICE", "K_CONFIGURATION", "K_REVISION"}
 
-func connect() (*k8s.K8sClient, error) {
-	cfg, err := aws.GetAwsConfig()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get AWS config: %w", err)
-	}
-	accountID, err := aws.GetAccountID(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get AWS account ID: %w", err)
-	}
-	return aws.ConnectToCluster(cfg, accountID)
-}
-
 // parseValues turns KEY and KEY=VALUE arguments into the content of a secret.
 // The value of a lone KEY comes from the environment, else from ask.
 // Errors leave out the argument, because a mistyped one can hold a value.
@@ -112,7 +100,7 @@ KEY=VALUE leaves the value in your shell history.`,
 			if err != nil {
 				return err
 			}
-			client, err := connect()
+			client, _, _, err := aws.Connect()
 			if err != nil {
 				return err
 			}
@@ -136,7 +124,7 @@ func newListCommand() *cobra.Command {
 		Short: "Show the names and keys of all secrets, not their values",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
-			client, err := connect()
+			client, _, _, err := aws.Connect()
 			if err != nil {
 				return err
 			}
@@ -168,7 +156,7 @@ func newDeleteCommand() *cobra.Command {
 			if err := k8s.ValidateSecretName(args[0]); err != nil {
 				return err
 			}
-			client, err := connect()
+			client, _, _, err := aws.Connect()
 			if err != nil {
 				return err
 			}

@@ -13,6 +13,11 @@ import (
 
 const maxImagesPerDelete = 100 // ECR's limit
 
+// ECRRegistry returns the address of the account's image registry in a region
+func ECRRegistry(accountID, region string) string {
+	return fmt.Sprintf("%s.dkr.ecr.%s.amazonaws.com", accountID, region)
+}
+
 // DeleteImages removes the tags from an ECR repository. ECR deletes an image with its last tag.
 // Tags that are already gone are not an error. It returns how many it removed.
 func DeleteImages(ctx context.Context, cfg aws.Config, repository string, tags []string) (int, error) {
