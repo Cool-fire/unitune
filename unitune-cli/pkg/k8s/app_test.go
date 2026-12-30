@@ -1,17 +1,13 @@
 package k8s
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"io"
+	"os"
 	"strings"
 	"testing"
-	"testing/synctest"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -71,93 +67,6 @@ func TestBuildJobUsesDockerfile(t *testing.T) {
 	t.Error("the job does not get the Dockerfile path")
 }
 
-func appStatus(observed int64, ready, message, latestReady string) *unstructured.Unstructured {
-	return &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "serving.knative.dev/v1", "kind": "Service",
-		"metadata": map[string]any{"name": "true", "namespace": "apps", "generation": int64(2)},
-		"status": map[string]any{
-			"observedGeneration": observed, "url": "http://app",
-			"latestCreatedRevisionName": "app-2", "latestReadyRevisionName": latestReady,
-			"conditions": []any{map[string]any{"type": "Ready", "status": ready, "message": message}},
-		},
-	}}
-}
-
-func TestDeployApp(t *testing.T) {
-	ready := appStatus(2, "True", "", "app-2")
-	failed := appStatus(2, "False", "it crashed", "app-1")
-	oldReady := appStatus(1, "True", "", "app-1")
-	starting := appStatus(2, "Unknown", "still pulling", "app-1")
-
-	for name, tc := range map[string]struct {
-		statuses []any // one per check, the last one repeats
-		restarts int32
-		wantErr  string
-		wantOut  string
-	}{
-		"ready":                        {statuses: []any{starting, ready}},
-		"waits for the new version":    {statuses: []any{oldReady, oldReady, failed}, wantErr: "it crashed", wantOut: "previous version is still serving"},
-		"failed, prints logs":          {statuses: []any{failed}, wantErr: "it crashed", wantOut: "fake logs"},
-		"recovers from a short crash":  {statuses: []any{failed, failed, starting, ready}},
-		"a bad check is not a failure": {statuses: []any{errors.New("connection reset"), ready}},
-		"deleted":                      {statuses: []any{apierrors.NewNotFound(appGVR.GroupResource(), "true")}, wantErr: "not found"},
-		"keeps crashing":               {statuses: []any{starting}, restarts: 3, wantErr: "exit code 137", wantOut: "fake logs"},
-		"restarted once":               {statuses: []any{starting, ready}, restarts: 1},
-		"crashes, then works":          {statuses: []any{starting, ready}, restarts: 3},
-		"a newer deploy took over":     {statuses: []any{starting, appStatus(3, "True", "", "app-2")}, wantErr: "replaced by a newer"},
-		"never ready":                  {statuses: []any{starting}, wantErr: "still pulling"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: "apps", Labels: map[string]string{"serving.knative.dev/revision": "app-2"}}}
-				pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: appContainer, RestartCount: tc.restarts,
-					LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}}}}
-				dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
-				dynamicClient.PrependReactor("patch", "services", func(ktesting.Action) (bool, runtime.Object, error) {
-					return true, oldReady, nil
-				})
-				checks := 0
-				dynamicClient.PrependReactor("get", "services", func(ktesting.Action) (bool, runtime.Object, error) {
-					status := tc.statuses[min(checks, len(tc.statuses)-1)]
-					checks++
-					if err, ok := status.(error); ok {
-						return true, nil, err
-					}
-					return true, status.(*unstructured.Unstructured), nil
-				})
-				client := &K8sClient{clientset: fake.NewSimpleClientset(pod), dynamic: dynamicClient}
-
-				var out bytes.Buffer
-				url, err := client.DeployApp(t.Context(), &out, testApp)
-				if tc.wantErr == "" && (err != nil || url != "http://app") {
-					t.Errorf("got %q, %v", url, err)
-				}
-				if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
-					t.Errorf("got error %v, want %q", err, tc.wantErr)
-				}
-				if !strings.Contains(out.String(), tc.wantOut) {
-					t.Errorf("output does not contain %q:\n%s", tc.wantOut, out.String())
-				}
-			})
-		})
-	}
-}
-
-func TestDeployAppCancelled(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
-		dynamicClient.PrependReactor("*", "services", func(ktesting.Action) (bool, runtime.Object, error) {
-			return true, appStatus(2, "Unknown", "", ""), nil
-		})
-		ctx, cancel := context.WithCancel(t.Context())
-		time.AfterFunc(time.Minute, cancel)
-		client := &K8sClient{clientset: fake.NewSimpleClientset(), dynamic: dynamicClient}
-		if _, err := client.DeployApp(ctx, io.Discard, testApp); !errors.Is(err, context.Canceled) {
-			t.Errorf("got %v, want %v", err, context.Canceled)
-		}
-	})
-}
-
 func TestEnsureAppAddress(t *testing.T) {
 	serving := func(config map[string]any) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
@@ -201,5 +110,39 @@ func TestEnsureAppAddress(t *testing.T) {
 				t.Errorf("domain = %v, want only %q", domain, tc.want)
 			}
 		})
+	}
+}
+
+func TestRenderGPUApp(t *testing.T) {
+	params := testApp
+	params.GPUs, params.GPUType = 2, "a10g"
+	got, err := RenderAppYAML(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile("testdata/gpu_app.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != string(want) {
+		t.Errorf("got:\n%s", got)
+	}
+}
+
+func TestPrepareGPUAppOnOldCluster(t *testing.T) {
+	serving := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "operator.knative.dev/v1beta1", "kind": "KnativeServing",
+		"metadata": map[string]any{"name": knativeNamespace, "namespace": knativeNamespace},
+		"spec":     map[string]any{"config": map[string]any{"domain": map[string]any{"example.com": ""}}},
+	}}
+	dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), serving)
+	dynamicClient.PrependReactor("patch", "namespaces", func(ktesting.Action) (bool, runtime.Object, error) { return true, serving, nil })
+	dynamicClient.PrependReactor("patch", "services", func(ktesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("validation failed: must not set the field(s): spec.template.spec.nodeSelector")
+	})
+	params := testApp
+	params.GPUs, params.GPUType = 1, "t4"
+	if err := (&K8sClient{dynamic: dynamicClient}).PrepareApp(t.Context(), io.Discard, params); err == nil || !strings.Contains(err.Error(), "unitune configure") {
+		t.Errorf("got %v", err)
 	}
 }

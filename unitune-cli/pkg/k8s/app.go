@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -24,14 +24,10 @@ const (
 	fieldManager     = "unitune"
 	knativeNamespace = "knative-serving"
 
-	appCheckInterval    = 2 * time.Second
-	addressTimeout      = 10 * time.Minute // a new load balancer takes a few minutes
-	appReadyTimeout     = 15 * time.Minute // Knative itself gives up after 10
-	appFailureGrace     = 10 * time.Second // an app that recovers this quickly has not failed
-	appMaxRestarts      = 3                // reached in about a minute
-	appContainer        = "user-container" // the name Knative gives it
-	failedLogsTimeout   = 10 * time.Second
-	failedLogsTailLines = 20
+	appCheckInterval   = 2 * time.Second
+	addressTimeout     = 10 * time.Minute // a new load balancer takes a few minutes
+	appReadyTimeout    = 15 * time.Minute // Knative itself gives up after 10
+	gpuAppReadyTimeout = 35 * time.Minute // and after 30, set in app_service.yaml
 )
 
 var (
@@ -50,6 +46,8 @@ type AppParams struct {
 	MinScale    int
 	MaxScale    int
 	Concurrency int
+	GPUs        int
+	GPUType     string // as Karpenter names it, e.g. a10g
 	Port        int
 	Readiness   *corev1.Probe
 	Secrets     []string
@@ -75,6 +73,9 @@ func (c *K8sClient) PrepareApp(ctx context.Context, out io.Writer, params AppPar
 	}
 
 	if _, err := c.applyApp(ctx, params, metav1.DryRunAll); err != nil {
+		if params.GPUs > 0 && strings.Contains(err.Error(), "nodeSelector") { // Knative refuses it by default
+			return fmt.Errorf("this cluster cannot run GPU apps yet: run `unitune configure` to update it (%w)", err)
+		}
 		return fmt.Errorf("the cluster does not accept these app settings: %w", err)
 	}
 	return nil
@@ -159,28 +160,38 @@ func (c *K8sClient) loadBalancerIP(ctx context.Context) (string, error) {
 	}
 }
 
-// DeployApp creates or updates the app, waits until it runs and returns its URL.
+// DeployedApp describes an app that runs
+type DeployedApp struct {
+	URL             string
+	PreviousVersion string // name of the Knative revision that served before, or ""
+}
+
+// DeployApp creates or updates the app and waits until it runs.
 // If the new version fails, the previous one keeps serving.
-func (c *K8sClient) DeployApp(ctx context.Context, out io.Writer, params AppParams) (string, error) {
+func (c *K8sClient) DeployApp(ctx context.Context, out io.Writer, params AppParams) (DeployedApp, error) {
 	if err := c.checkSecrets(ctx, params.Secrets); err != nil { // they may have changed during the build
-		return "", err
+		return DeployedApp{}, err
 	}
 	app, err := c.applyApp(ctx, params)
 	if err != nil {
-		return "", fmt.Errorf("failed to deploy app %s: %w", params.Name, err)
+		return DeployedApp{}, fmt.Errorf("failed to deploy app %s: %w", params.Name, err)
 	}
 
-	fmt.Fprintln(out, "⏳ Waiting for the app to start (a minute or two if it needs a new machine)...")
-	ctx, cancel := context.WithTimeout(ctx, appReadyTimeout)
+	timeout, hint := appReadyTimeout, "a minute or two if it needs a new machine"
+	if params.GPUs > 0 {
+		timeout, hint = gpuAppReadyTimeout, fmt.Sprintf("up to %.0f minutes with a new GPU machine and a large image", gpuAppReadyTimeout.Minutes())
+	}
+	fmt.Fprintf(out, "⏳ Waiting for the app to start (%s)...\n", hint)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	app, err = c.waitForApp(ctx, params, app.GetGeneration())
+	app, previous, err := c.waitForApp(ctx, out, params, app)
 	if err != nil {
 		c.explainFailure(ctx, out, app)
-		return "", fmt.Errorf("app %s did not start: %w", params.Name, err)
+		return DeployedApp{}, fmt.Errorf("app %s did not start: %w", params.Name, err)
 	}
 
 	url, _, _ := unstructured.NestedString(app.Object, "status", "url")
-	return url, nil
+	return DeployedApp{URL: url, PreviousVersion: previous}, nil
 }
 
 func (c *K8sClient) applyApp(ctx context.Context, params AppParams, dryRun ...string) (*unstructured.Unstructured, error) {
@@ -194,129 +205,4 @@ func (c *K8sClient) applyApp(ctx context.Context, params AppParams, dryRun ...st
 	}
 	return c.dynamic.Resource(appGVR).Namespace(params.Namespace).
 		Apply(ctx, params.Name, &app, metav1.ApplyOptions{FieldManager: fieldManager, Force: true, DryRun: dryRun})
-}
-
-// waitForApp waits until Knative reports the given generation of the app as ready or failed.
-// It returns the app as last seen, or nil, also with an error.
-func (c *K8sClient) waitForApp(ctx context.Context, params AppParams, generation int64) (*unstructured.Unstructured, error) {
-	ticker := time.NewTicker(appCheckInterval)
-	defer ticker.Stop()
-
-	var app *unstructured.Unstructured
-	var failedSince time.Time
-	warned, message := false, "no status yet"
-	for {
-		select {
-		case <-ctx.Done():
-			return app, fmt.Errorf("%w (last status: %s)", ctx.Err(), message)
-		case <-ticker.C:
-		}
-
-		latest, err := c.dynamic.Resource(appGVR).Namespace(params.Namespace).Get(ctx, params.Name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
-			return app, err
-		}
-		if err != nil {
-			// A failed check says nothing about the app, so try again
-			if !warned && ctx.Err() == nil {
-				fmt.Fprintf(os.Stderr, "Warning: could not check the app, will keep trying: %v\n", err)
-			}
-			warned = true
-			continue
-		}
-		app, warned = latest, false
-
-		var status string
-		status, message = readyCondition(app)
-		if message == "" {
-			message = "still starting"
-		}
-		observed, _, _ := unstructured.NestedInt64(app.Object, "status", "observedGeneration")
-		if observed > generation {
-			return nil, errors.New("it was replaced by a newer deploy or change")
-		}
-		if observed == generation && status != "True" {
-			// Knative only notices a crashing app after several minutes.
-			// The crash can also be of the previous version, until the new one shows up in the status.
-			if err := c.crashError(ctx, app); err != nil {
-				status, message = "False", err.Error()
-			}
-		}
-		switch {
-		case observed != generation: // still the status of the previous version
-			failedSince = time.Time{}
-		case status == "True":
-			return app, nil
-		case status != "False":
-			failedSince = time.Time{}
-		case failedSince.IsZero():
-			failedSince = time.Now()
-		case time.Since(failedSince) >= appFailureGrace:
-			return app, errors.New(message)
-		}
-	}
-}
-
-// readyCondition returns the status and message of the app's Ready condition
-func readyCondition(app *unstructured.Unstructured) (status, message string) {
-	conditions, _, _ := unstructured.NestedSlice(app.Object, "status", "conditions")
-	for _, c := range conditions {
-		if condition, ok := c.(map[string]any); ok && condition["type"] == "Ready" {
-			status, _ = condition["status"].(string)
-			message, _ = condition["message"].(string)
-		}
-	}
-	return status, message
-}
-
-// newestPod returns a pod of the app's newest version, or nil if it has none or already works
-func (c *K8sClient) newestPod(ctx context.Context, app *unstructured.Unstructured) *corev1.Pod {
-	newest, _, _ := unstructured.NestedString(app.Object, "status", "latestCreatedRevisionName")
-	ready, _, _ := unstructured.NestedString(app.Object, "status", "latestReadyRevisionName")
-	if newest == "" || newest == ready {
-		return nil
-	}
-	pods, err := c.clientset.CoreV1().Pods(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: "serving.knative.dev/revision=" + newest})
-	if err != nil || len(pods.Items) == 0 {
-		return nil
-	}
-	return &pods.Items[0]
-}
-
-// crashError returns an error if the app's newest version keeps stopping
-func (c *K8sClient) crashError(ctx context.Context, app *unstructured.Unstructured) error {
-	pod := c.newestPod(ctx, app)
-	if pod == nil {
-		return nil
-	}
-	status := findContainerStatus(pod.Status.ContainerStatuses, appContainer)
-	if status == nil || status.RestartCount < appMaxRestarts || status.LastTerminationState.Terminated == nil {
-		return nil
-	}
-	last := status.LastTerminationState.Terminated
-	return fmt.Errorf("it keeps stopping (%s, exit code %d)", last.Reason, last.ExitCode)
-}
-
-// explainFailure prints the last logs of the version that failed, and whether an older one still serves
-func (c *K8sClient) explainFailure(ctx context.Context, out io.Writer, app *unstructured.Unstructured) {
-	if app == nil {
-		return
-	}
-	// ctx may have ended, which can be why the app is reported as failed
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), failedLogsTimeout)
-	defer cancel()
-
-	if pod := c.newestPod(ctx, app); pod != nil {
-		tail := int64(failedLogsTailLines)
-		logs, err := c.clientset.CoreV1().Pods(app.GetNamespace()).
-			GetLogs(pod.Name, &corev1.PodLogOptions{Container: appContainer, TailLines: &tail}).DoRaw(ctx)
-		if err == nil && len(logs) > 0 {
-			fmt.Fprintf(out, "--- Last app logs ---\n%s\n---------------------\n", logs)
-		}
-	}
-	failed, _, _ := unstructured.NestedString(app.Object, "status", "latestCreatedRevisionName")
-	serving, _, _ := unstructured.NestedString(app.Object, "status", "latestReadyRevisionName")
-	if serving != "" && serving != failed {
-		fmt.Fprintln(out, "ℹ️  The previous version is still serving requests.")
-	}
 }

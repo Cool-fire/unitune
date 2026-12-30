@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
 	"github.com/Cool-fire/unitune/pkg/aws"
 	"github.com/Cool-fire/unitune/pkg/k8s"
+	awssdk "github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
@@ -84,6 +86,8 @@ func (o *DeployOptions) Run(cmd *cobra.Command, args []string) error {
 		MinScale:    o.App.MinScale,
 		MaxScale:    o.App.MaxScale,
 		Concurrency: o.App.Concurrency,
+		GPUs:        o.App.GPUs,
+		GPUType:     o.App.GPUType,
 		Port:        o.App.Port,
 		Readiness:   o.App.Readiness,
 		Secrets:     o.App.Secrets,
@@ -93,16 +97,20 @@ func (o *DeployOptions) Run(cmd *cobra.Command, args []string) error {
 		return printYAML(build, app)
 	}
 
-	fmt.Printf("🏷️  App: %s (port %d)\n", app.Name, app.Port)
-	client, err := aws.ConnectToCluster(cfg, accountID)
-	if err != nil {
-		return err
-	}
-
 	// Ctrl+C stops the work in the cluster as well
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	fmt.Printf("🏷️  App: %s (port %d)\n", app.Name, app.Port)
+	if app.GPUs > 0 {
+		if err := aws.CheckGPUQuota(ctx, cfg, app.GPUType, app.GPUs); err != nil {
+			return err
+		}
+	}
+	client, err := aws.ConnectToCluster(cfg, accountID)
+	if err != nil {
+		return err
+	}
 	if err := client.PrepareApp(ctx, os.Stdout, app); err != nil {
 		return err
 	}
@@ -113,19 +121,36 @@ func (o *DeployOptions) Run(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to build container: %w", err)
 	}
 
+	return startApp(ctx, client, cfg, app, o.ImageName)
+}
+
+// startApp runs the image that was built. Once that works, it deletes the app's old images from the ECR repository.
+func startApp(ctx context.Context, client *k8s.K8sClient, cfg awssdk.Config, app k8s.AppParams, repository string) error {
 	fmt.Printf("🚀 Deploying app: %s\n", app.Name)
-	url, err := client.DeployApp(ctx, os.Stdout, app)
+	deployed, err := client.DeployApp(ctx, os.Stdout, app)
 	if err != nil {
 		return err
 	}
-	if err := waitForURL(ctx, url); err != nil {
+	if err := waitForURL(ctx, deployed.URL); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		fmt.Printf("⚠️  The app is running, but its URL does not answer yet (%v). Try it again in a few minutes.\n", err)
 	}
-	fmt.Printf("✅ App deployed: %s\n", url)
+	fmt.Printf("✅ App deployed: %s\n", deployed.URL)
 	fmt.Println("   Anyone with this URL can use the app, over plain HTTP.")
+
+	tags, err := client.OldImages(ctx, app, deployed)
+	tags = slices.DeleteFunc(tags, func(tag string) bool { return !builtTag.MatchString(tag) }) // someone else's
+	deleted := 0
+	if err == nil {
+		deleted, err = aws.DeleteImages(ctx, cfg, repository, tags)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: could not delete the app's old images, the next deploy tries again: %v\n", err)
+	} else if deleted > 0 {
+		fmt.Printf("🧹 Deleted old images of the app: %d\n", deleted)
+	}
 	return nil
 }
 

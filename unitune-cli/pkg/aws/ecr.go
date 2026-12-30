@@ -1,0 +1,44 @@
+package aws
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ecr"
+	"github.com/aws/aws-sdk-go-v2/service/ecr/types"
+)
+
+const maxImagesPerDelete = 100 // ECR's limit
+
+// DeleteImages removes the tags from an ECR repository. ECR deletes an image with its last tag.
+// Tags that are already gone are not an error. It returns how many it removed.
+func DeleteImages(ctx context.Context, cfg aws.Config, repository string, tags []string) (int, error) {
+	client := ecr.NewFromConfig(cfg)
+	deleted := 0
+	var errs []error
+	for batch := range slices.Chunk(tags, maxImagesPerDelete) {
+		input := &ecr.BatchDeleteImageInput{RepositoryName: &repository}
+		for _, tag := range batch {
+			input.ImageIds = append(input.ImageIds, types.ImageIdentifier{ImageTag: &tag})
+		}
+		result, err := client.BatchDeleteImage(ctx, input)
+		if err != nil {
+			return deleted, errors.Join(append(errs, err)...)
+		}
+		deleted += len(result.ImageIds)
+		for _, failure := range result.Failures {
+			if failure.FailureCode == types.ImageFailureCodeImageNotFound {
+				continue
+			}
+			tag := ""
+			if failure.ImageId != nil {
+				tag = aws.ToString(failure.ImageId.ImageTag)
+			}
+			errs = append(errs, fmt.Errorf("%s: %s", tag, aws.ToString(failure.FailureReason)))
+		}
+	}
+	return deleted, errors.Join(errs...)
+}

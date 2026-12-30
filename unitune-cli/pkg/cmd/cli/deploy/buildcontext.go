@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"archive/tar"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 const (
 	Dockerfile   = "Dockerfile"
 	Dockerignore = ".dockerignore"
+
+	maxOctalSize = 1<<33 - 1 // the largest file size that fits in every tar format
 )
 
 // escapePattern makes a path match only itself in a .dockerignore pattern
@@ -39,7 +42,40 @@ func CreateBuildContext(contextDir, dockerfile string) (io.ReadCloser, error) {
 		ExcludePatterns: excludes,
 	}
 
-	return archive.TarWithOptions(contextDir, tarOptions)
+	context, err := archive.TarWithOptions(contextDir, tarOptions)
+	if err != nil {
+		return nil, err
+	}
+	r, w := io.Pipe()
+	go func() {
+		defer context.Close()
+		w.CloseWithError(copyArchive(w, context))
+	}()
+	return r, nil
+}
+
+// copyArchive writes files over 8 GiB in the GNU format.
+// The tar in the BuildKit image does not understand the standard way to store their size, and reads 0.
+func copyArchive(out io.Writer, in io.Reader) error {
+	r, w := tar.NewReader(in), tar.NewWriter(out)
+	for {
+		header, err := r.Next()
+		if err == io.EOF {
+			return w.Close()
+		}
+		if err != nil {
+			return err
+		}
+		if header.Size > maxOctalSize {
+			header.Format, header.PAXRecords = tar.FormatGNU, nil
+		}
+		if err := w.WriteHeader(header); err != nil {
+			return err
+		}
+		if _, err := io.Copy(w, r); err != nil {
+			return err
+		}
+	}
 }
 
 func readDockerignore(contextDir string) ([]string, error) {

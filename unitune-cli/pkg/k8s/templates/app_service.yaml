@@ -9,7 +9,16 @@ spec:
       annotations:
         autoscaling.knative.dev/min-scale: "{{ .MinScale }}"
         autoscaling.knative.dev/max-scale: "{{ .MaxScale }}"
+        {{- if .GPUs }}
+        # Starting again takes long, so a GPU app stops later and may take longer to start
+        autoscaling.knative.dev/scale-to-zero-pod-retention-period: 15m
+        serving.knative.dev/progress-deadline: 30m
+        {{- end }}
     spec:
+      {{- if .GPUs }}
+      nodeSelector:
+        karpenter.k8s.aws/instance-gpu-name: "{{ .GPUType }}"
+      {{- end }}
       containerConcurrency: {{ .Concurrency }}
       containers:
         - image: "{{ .Image }}"
@@ -22,6 +31,9 @@ spec:
               memory: "{{ .Memory }}Mi"
             limits:
               memory: "{{ .Memory }}Mi"
+              {{- if .GPUs }}
+              nvidia.com/gpu: "{{ .GPUs }}"
+              {{- end }}
           {{- if .Readiness }}
           readinessProbe: {{ json .Readiness }}
           {{- end }}
