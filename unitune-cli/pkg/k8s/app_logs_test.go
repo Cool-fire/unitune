@@ -13,10 +13,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/rest"
+	ktesting "k8s.io/client-go/testing"
 )
 
 // newLogsClient talks to a cluster with an app, the pods that pods returns and the logs that logs writes
@@ -215,4 +219,59 @@ func TestFollowLogsStopsWithoutReader(t *testing.T) {
 	if err := client.AppLogs(t.Context(), "true", true, closedWriter{}, io.Discard); err == nil || !strings.Contains(err.Error(), "broken pipe") {
 		t.Errorf("got %v", err)
 	}
+}
+
+func TestFollowLogsStopsWithoutReaderOfPreviousRun(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	pod := copyOf("true", "true-1", "ready")
+	checks, tries := 0, 0
+	client := newLogsClient(t, func() []corev1.Pod {
+		if checks++; checks == 2 {
+			pod.Status.ContainerStatuses[0].RestartCount = 1
+		}
+		return []corev1.Pod{pod}
+	}, func(w http.ResponseWriter, _ string, query url.Values) {
+		if !query.Has("previous") { // both runs are silent, but for the last words of the first
+			return
+		}
+		if tries++; tries == 1 {
+			http.Error(w, "connection reset", http.StatusInternalServerError)
+			return
+		}
+		io.WriteString(w, "2026-01-01T00:00:01Z last words\n")
+	})
+	if err := client.AppLogs(ctx, "true", true, closedWriter{}, io.Discard); err == nil || !strings.Contains(err.Error(), "broken pipe") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestFollowLogsStopsWhenAppIsReplaced(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		first := deployedApp(t, testApp, "true-1", "true-1", "True", "")
+		second := first.DeepCopy()
+		second.SetUID("newer")
+		client, clientset := newSecretClient(nil)
+		oldCopy, newCopy := copyOf("true", "true-1", "ready"), copyOf("true", "true-1", "recovered")
+		newCopy.Labels[appUIDLabel] = "newer"
+		clientset.Tracker().Add(&oldCopy)
+		clientset.Tracker().Add(&newCopy)
+		checks := 0
+		client.dynamic.(*dynamicfake.FakeDynamicClient).PrependReactor("get", "services", func(ktesting.Action) (bool, runtime.Object, error) {
+			if checks++; checks == 1 {
+				return true, first, nil
+			}
+			return true, second, nil
+		})
+		var messages bytes.Buffer
+		if err := client.AppLogs(ctx, "true", true, io.Discard, &messages); err != nil || ctx.Err() != nil {
+			t.Errorf("does not end by itself: %v, %v", err, ctx.Err())
+		}
+		// The fake cluster answers every request for logs with this line
+		if got := messages.String(); strings.Count(got, "App true was deleted") != 1 || strings.Count(got, "fake logs") != 1 {
+			t.Errorf("got messages:\n%s", got)
+		}
+	})
 }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"maps"
 	"sync/atomic"
@@ -35,8 +36,9 @@ func (l *appLogs) read(ctx context.Context, logs *copyLogs) error {
 	if logs.run >= 0 && logs.run != newest {
 		// The last reader may have missed the end of the run before. Kubernetes keeps only that one.
 		err := l.stream(ctx, logs, corev1.PodLogOptions{Previous: true})
-		// A bad request means there is none. After a second failure, the new run matters more.
-		if err != nil && !apierrors.IsBadRequest(err) && !logs.warned {
+		var failed *writeError
+		// A bad request means there is none. After a second failure to read it, the new run matters more.
+		if errors.As(err, &failed) || err != nil && !apierrors.IsBadRequest(err) && !logs.warned {
 			return err
 		}
 	}

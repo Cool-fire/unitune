@@ -21,6 +21,7 @@ import (
 type appLogs struct {
 	client *K8sClient
 	follow bool
+	uid    types.UID               // of the app, as a new one can get the same name
 	copies map[types.UID]*copyLogs // that still exist
 	known  int                     // copies so far, also those that are gone
 	warned bool                    // that the app cannot be checked, since the last check that worked
@@ -39,7 +40,7 @@ func (c *K8sClient) AppLogs(ctx context.Context, name string, follow bool, out, 
 	if err != nil {
 		return err
 	}
-	l := &appLogs{client: c, follow: follow, copies: map[types.UID]*copyLogs{}, out: out, messages: messages}
+	l := &appLogs{client: c, follow: follow, uid: info.uid, copies: map[types.UID]*copyLogs{}, out: out, messages: messages}
 	l.explainMissing(info, pods)
 	copies := l.updateCopies(pods, true)
 	if follow {
@@ -116,6 +117,9 @@ func (l *appLogs) readOrWarn(ctx context.Context, logs *copyLogs) error {
 // An error means that the app was deleted.
 func (l *appLogs) checkCopies(ctx context.Context, name string, copies []*copyLogs) ([]*copyLogs, error) {
 	info, pods, err := l.client.describeApp(ctx, name)
+	if err == nil && info.uid != l.uid {
+		err = errNoApp // another app has its name now
+	}
 	if errors.Is(err, errNoApp) {
 		return nil, err
 	}

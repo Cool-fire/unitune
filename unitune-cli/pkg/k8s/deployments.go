@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 const (
@@ -35,6 +36,8 @@ type AppInfo struct {
 
 	Settings AppParams // of the newest version
 	Running  AppParams // of a copy, one that serves if possible. The same as Settings if there is no copy.
+
+	uid types.UID
 }
 
 // ListApps returns all apps, sorted by name
@@ -122,6 +125,7 @@ func newAppInfo(app *unstructured.Unstructured, pods []corev1.Pod) AppInfo {
 		Serving:  readyVersion(app),
 		Newest:   newestVersion(app),
 		Settings: appSettings(template.Annotations, template.Spec),
+		uid:      app.GetUID(),
 	}
 	info.URL, _, _ = unstructured.NestedString(app.Object, "status", "url")
 	info.Settings.Name, info.Settings.Namespace = app.GetName(), app.GetNamespace()
