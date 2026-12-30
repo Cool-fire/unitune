@@ -73,6 +73,7 @@ func (o *DeployOptions) Run(cmd *cobra.Command, args []string) error {
 		ImageName:  o.ImageName,
 		Timeout:    o.Timeout,
 		Secrets:    o.App.Secrets,
+		Nydus:      *o.App.Nydus,
 	})
 	if err != nil {
 		return err
@@ -88,6 +89,7 @@ func (o *DeployOptions) Run(cmd *cobra.Command, args []string) error {
 		Concurrency: o.App.Concurrency,
 		GPUs:        o.App.GPUs,
 		GPUType:     o.App.GPUType,
+		Nydus:       *o.App.Nydus,
 		Port:        o.App.Port,
 		Readiness:   o.App.Readiness,
 		Secrets:     o.App.Secrets,

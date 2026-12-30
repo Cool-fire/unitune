@@ -34,6 +34,7 @@ type BuilderConfig struct {
 	ImageName  string
 	Timeout    time.Duration
 	Secrets    []string
+	Nydus      bool
 }
 
 var (
@@ -80,6 +81,7 @@ func buildJobParams(cfg BuilderConfig) (k8s.BuildKitJobParams, error) {
 		AWSRegion:          cfg.Region,
 		TimeoutSeconds:     int64(cfg.Timeout.Seconds()),
 		Secrets:            cfg.Secrets,
+		Nydus:              cfg.Nydus,
 	}, nil
 }
 
