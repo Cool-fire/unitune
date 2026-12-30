@@ -2,9 +2,12 @@ package k8s
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -18,6 +21,152 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	ktesting "k8s.io/client-go/testing"
 )
+
+func appStatus(observed int64, ready, message, latestReady string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "serving.knative.dev/v1", "kind": "Service",
+		"metadata": map[string]any{"name": "true", "namespace": "apps", "generation": int64(2)},
+		"status": map[string]any{
+			"observedGeneration": observed, "url": "http://app",
+			"latestCreatedRevisionName": "app-2", "latestReadyRevisionName": latestReady,
+			"conditions": []any{map[string]any{"type": "Ready", "status": ready, "message": message}},
+		},
+	}}
+}
+
+func TestDeployApp(t *testing.T) {
+	ready := appStatus(2, "True", "", "app-2")
+	failed := appStatus(2, "False", "it crashed", "app-1")
+	oldReady := appStatus(1, "True", "", "app-1")
+	unstructured.SetNestedField(oldReady.Object, "app-1", "status", "latestCreatedRevisionName")
+	starting := appStatus(2, "Unknown", "still pulling", "app-1")
+
+	for name, tc := range map[string]struct {
+		statuses []any // one per check, the last one repeats
+		restarts int32
+		wantErr  string
+		wantOut  string
+	}{
+		"ready":                        {statuses: []any{starting, ready}},
+		"waits for the new version":    {statuses: []any{oldReady, oldReady, failed}, wantErr: "it crashed", wantOut: "previous version is still serving"},
+		"failed, prints logs":          {statuses: []any{failed}, wantErr: "it crashed", wantOut: "fake logs"},
+		"recovers from a short crash":  {statuses: []any{failed, failed, starting, ready}},
+		"a bad check is not a failure": {statuses: []any{errors.New("connection reset"), ready}},
+		"deleted":                      {statuses: []any{apierrors.NewNotFound(appGVR.GroupResource(), "true")}, wantErr: "not found"},
+		"keeps crashing":               {statuses: []any{starting}, restarts: 3, wantErr: "raise --memory", wantOut: "fake logs"},
+		"out of memory":                {statuses: []any{failed}, restarts: 1, wantErr: "raise --memory", wantOut: "OOMKilled"},
+		"restarted once":               {statuses: []any{starting, ready}, restarts: 1},
+		"crashes, then works":          {statuses: []any{starting, ready}, restarts: 3},
+		"a newer deploy took over":     {statuses: []any{starting, appStatus(3, "True", "", "app-2")}, wantErr: "replaced by a newer"},
+		"never ready":                  {statuses: []any{starting}, wantErr: "still pulling"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: "apps", Labels: map[string]string{"serving.knative.dev/revision": "app-2"}}}
+				pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: appContainer, RestartCount: tc.restarts,
+					LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Reason: "OOMKilled", ExitCode: 137}}}}
+				if tc.restarts == 0 {
+					pod.Status.ContainerStatuses[0].LastTerminationState = corev1.ContainerState{}
+				}
+				dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+				dynamicClient.PrependReactor("patch", "services", func(ktesting.Action) (bool, runtime.Object, error) {
+					return true, oldReady, nil
+				})
+				checks := 0
+				dynamicClient.PrependReactor("get", "services", func(ktesting.Action) (bool, runtime.Object, error) {
+					status := tc.statuses[min(checks, len(tc.statuses)-1)]
+					checks++
+					if err, ok := status.(error); ok {
+						return true, nil, err
+					}
+					return true, status.(*unstructured.Unstructured), nil
+				})
+				client := &K8sClient{clientset: fake.NewSimpleClientset(pod), dynamic: dynamicClient}
+
+				var out bytes.Buffer
+				got, err := client.DeployApp(t.Context(), &out, testApp)
+				if want := (DeployedApp{URL: "http://app", PreviousVersion: "app-1"}); tc.wantErr == "" && (err != nil || got != want) {
+					t.Errorf("got %+v, %v", got, err)
+				}
+				if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+					t.Errorf("got error %v, want %q", err, tc.wantErr)
+				}
+				if !strings.Contains(out.String(), tc.wantOut) {
+					t.Errorf("output does not contain %q:\n%s", tc.wantOut, out.String())
+				}
+			})
+		})
+	}
+}
+
+func TestDeployAppCancelled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+		dynamicClient.PrependReactor("*", "services", func(ktesting.Action) (bool, runtime.Object, error) {
+			return true, appStatus(2, "Unknown", "", ""), nil
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(time.Minute, cancel)
+		client := &K8sClient{clientset: fake.NewSimpleClientset(), dynamic: dynamicClient}
+		if _, err := client.DeployApp(ctx, io.Discard, testApp); !errors.Is(err, context.Canceled) {
+			t.Errorf("got %v, want %v", err, context.Canceled)
+		}
+	})
+}
+
+func TestDeployAppRemembersPreviousVersion(t *testing.T) {
+	ready := appStatus(2, "True", "", "app-2")
+	for name, tc := range map[string]struct {
+		applied string // the version that works when the deploy starts
+		checks  []any
+		want    string
+	}{
+		"first deploy":                    {"", []any{appStatus(2, "Unknown", "", ""), ready}, ""},
+		"update":                          {"app-0", []any{appStatus(2, "Unknown", "", "app-0"), ready}, "app-0"},
+		"ready before its URL is":         {"app-0", []any{appStatus(2, "Unknown", "", "app-2"), ready}, "app-0"},
+		"ready at the first check":        {"app-0", []any{ready}, "app-0"},
+		"another deploy got ready before": {"app-0", []any{appStatus(1, "True", "", "app-1"), ready}, "app-1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				client := &K8sClient{clientset: fake.NewSimpleClientset(), dynamic: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())}
+				checks := 0
+				client.dynamic.(*dynamicfake.FakeDynamicClient).PrependReactor("*", "services", func(action ktesting.Action) (bool, runtime.Object, error) {
+					if action.GetVerb() == "patch" {
+						return true, appStatus(1, "True", "", tc.applied), nil
+					}
+					checks++
+					return true, tc.checks[min(checks, len(tc.checks))-1].(*unstructured.Unstructured), nil
+				})
+				if got, err := client.DeployApp(t.Context(), io.Discard, testApp); err != nil || got.PreviousVersion != tc.want {
+					t.Errorf("got %+v, %v; want %q", got, err, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestDeployGPUAppGivesUp(t *testing.T) {
+	gpuApp := testApp
+	gpuApp.GPUs, gpuApp.GPUType = 1, "t4"
+	for name, tc := range map[string]struct {
+		params AppParams
+		want   time.Duration
+	}{"cpu": {testApp, 15 * time.Minute}, "gpu": {gpuApp, 35 * time.Minute}} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+				dynamicClient.PrependReactor("*", "services", func(ktesting.Action) (bool, runtime.Object, error) {
+					return true, appStatus(2, "Unknown", "", ""), nil
+				})
+				client, start := &K8sClient{clientset: fake.NewSimpleClientset(), dynamic: dynamicClient}, time.Now()
+				if _, err := client.DeployApp(t.Context(), io.Discard, tc.params); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != tc.want {
+					t.Errorf("gave up after %s, want %s: %v", time.Since(start), tc.want, err)
+				}
+			})
+		})
+	}
+}
 
 // Checks every word the wait prints and returns, and how long it takes
 func TestDeployAppMessages(t *testing.T) {
