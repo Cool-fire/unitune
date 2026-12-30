@@ -192,7 +192,7 @@ func (c *K8sClient) newestPod(ctx context.Context, app *unstructured.Unstructure
 	if newest == "" || newest == readyVersion(app) {
 		return nil
 	}
-	pods, err := c.clientset.CoreV1().Pods(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: "serving.knative.dev/revision=" + newest})
+	pods, err := c.clientset.CoreV1().Pods(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: revisionLabel + "=" + newest})
 	if err != nil || len(pods.Items) == 0 {
 		return nil
 	}

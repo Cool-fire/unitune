@@ -100,11 +100,11 @@ KEY=VALUE leaves the value in your shell history.`,
 			if err != nil {
 				return err
 			}
-			client, _, _, err := aws.Connect()
+			cluster, err := aws.Connect()
 			if err != nil {
 				return err
 			}
-			replaced, err := client.SaveSecret(c.Context(), name, data)
+			replaced, err := cluster.Client.SaveSecret(c.Context(), name, data)
 			if err != nil {
 				return err
 			}
@@ -124,11 +124,11 @@ func newListCommand() *cobra.Command {
 		Short: "Show the names and keys of all secrets, not their values",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
-			client, _, _, err := aws.Connect()
+			cluster, err := aws.Connect()
 			if err != nil {
 				return err
 			}
-			secrets, err := client.ListSecrets(c.Context())
+			secrets, err := cluster.Client.ListSecrets(c.Context())
 			if err != nil {
 				return err
 			}
@@ -156,11 +156,11 @@ func newDeleteCommand() *cobra.Command {
 			if err := k8s.ValidateSecretName(args[0]); err != nil {
 				return err
 			}
-			client, _, _, err := aws.Connect()
+			cluster, err := aws.Connect()
 			if err != nil {
 				return err
 			}
-			if err := client.DeleteSecret(c.Context(), args[0]); err != nil {
+			if err := cluster.Client.DeleteSecret(c.Context(), args[0]); err != nil {
 				return err
 			}
 			fmt.Printf("✅ Secret %s deleted\n", args[0])

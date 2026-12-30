@@ -31,11 +31,11 @@ COPIES  Copies that start, run or crash, of all versions. Not those that are sto
 GPU     What each running copy has. Without a copy, what the newest version asks for.`,
 		Args: cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
-			client, _, _, err := aws.Connect()
+			cluster, err := aws.Connect()
 			if err != nil {
 				return err
 			}
-			apps, err := client.ListApps(c.Context())
+			apps, err := cluster.Client.ListApps(c.Context())
 			if err != nil {
 				return err
 			}
@@ -77,11 +77,11 @@ func newDescribeCommand() *cobra.Command {
 			if err := k8s.ValidateAppName(args[0]); err != nil {
 				return err
 			}
-			client, _, _, err := aws.Connect()
+			cluster, err := aws.Connect()
 			if err != nil {
 				return err
 			}
-			app, err := client.DescribeApp(c.Context(), args[0])
+			app, err := cluster.Client.DescribeApp(c.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -108,14 +108,7 @@ func printApp(out io.Writer, app k8s.AppInfo) error {
 		}
 	}
 	row("Copies", fmt.Sprintf("%d (min %d, max %d)", app.Copies, settings.MinScale, settings.MaxScale))
-	gpuText := gpu(app.Running)
-	if app.Running.GPUs > 0 {
-		gpuText += ", Nydus " + map[bool]string{true: "on", false: "off"}[app.Running.Nydus]
-	}
-	if newest := gpu(settings); newest != gpu(app.Running) {
-		gpuText += fmt.Sprintf(" (newest version: %s)", newest)
-	}
-	row("GPU", gpuText)
+	row("GPU", gpuDetails(app))
 	row("CPU", fmt.Sprintf("%dm", settings.CPU))
 	row("Memory", fmt.Sprintf("%d MiB", settings.Memory))
 	row("Port", fmt.Sprint(settings.Port))
@@ -127,6 +120,19 @@ func printApp(out io.Writer, app k8s.AppInfo) error {
 		fmt.Fprintln(out, "The settings are those of the newest version.")
 	}
 	return nil
+}
+
+// gpuDetails says what the running copies have, and what the newest version asks for if that differs
+func gpuDetails(app k8s.AppInfo) string {
+	running := gpu(app.Running)
+	details := running
+	if app.Running.GPUs > 0 {
+		details += ", Nydus " + map[bool]string{true: "on", false: "off"}[app.Running.Nydus]
+	}
+	if newest := gpu(app.Settings); newest != running {
+		details += fmt.Sprintf(" (newest version: %s)", newest)
+	}
+	return details
 }
 
 func newLogsCommand() *cobra.Command {
@@ -146,13 +152,13 @@ The logs of a copy are gone once it stops. An idle app has none, and this comman
 			if err := k8s.ValidateAppName(args[0]); err != nil {
 				return err
 			}
-			client, _, _, err := aws.Connect()
+			cluster, err := aws.Connect()
 			if err != nil {
 				return err
 			}
 			ctx, stop := signal.NotifyContext(c.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			return client.AppLogs(ctx, args[0], follow, os.Stdout, os.Stderr)
+			return cluster.Client.AppLogs(ctx, args[0], follow, os.Stdout, os.Stderr)
 		},
 	}
 	c.Flags().BoolVarP(&follow, "follow", "f", false, "Keep showing new lines, also of new copies, until Ctrl+C")
@@ -173,7 +179,7 @@ The images are deleted once all copies have stopped, which can take up to 6 minu
 			if err := k8s.ValidateAppName(args[0]); err != nil {
 				return err
 			}
-			client, cfg, accountID, err := aws.Connect()
+			cluster, err := aws.Connect()
 			if err != nil {
 				return err
 			}
@@ -183,7 +189,8 @@ The images are deleted once all copies have stopped, which can take up to 6 minu
 			}
 			ctx, stop := signal.NotifyContext(c.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			return deleteApp(ctx, client, cfg, aws.ECRRegistry(accountID, cfg.Region), args[0], confirm)
+			registry := aws.ECRRegistry(cluster.AccountID, cluster.Config.Region)
+			return deleteApp(ctx, cluster.Client, cluster.Config, registry, args[0], confirm)
 		},
 	}
 	c.Flags().BoolVarP(&skipConfirm, "yes", "y", false, "Skip confirmation prompt")
@@ -224,7 +231,11 @@ func deleteApp(ctx context.Context, client *k8s.K8sClient, cfg awssdk.Config, re
 	if err := client.WaitUntilStopped(ctx, d); err != nil {
 		return imagesLeft(fmt.Errorf("app %s is deleted, but its copies may still be stopping: %w", name, err), d.Images)
 	}
-	if err := deleteImages(ctx, client, cfg, d); err != nil {
+	images, err := stillUnused(ctx, client, d)
+	if err != nil {
+		return err
+	}
+	if err := deleteImages(ctx, cfg, images); err != nil {
 		return err
 	}
 	fmt.Printf("✅ App %s is gone\n", name)
@@ -257,19 +268,23 @@ func printDeletion(d k8s.AppDeletion) {
 	fmt.Println()
 }
 
-// deleteImages deletes the images of a deleted app that are still unused
-func deleteImages(ctx context.Context, client *k8s.K8sClient, cfg awssdk.Config, d k8s.AppDeletion) error {
+// stillUnused returns the images of a deleted app that no other app uses by now
+func stillUnused(ctx context.Context, client *k8s.K8sClient, d k8s.AppDeletion) ([]k8s.Image, error) {
 	if len(d.Images) == 0 {
-		return nil
+		return nil, nil
 	}
 	images, err := client.StillUnused(ctx, d)
 	if err != nil {
-		return imagesLeft(fmt.Errorf("could not check that no other app uses the images: %w", err), d.Images)
+		return nil, imagesLeft(fmt.Errorf("could not check that no other app uses the images: %w", err), d.Images)
 	}
 	if kept := len(d.Images) - len(images); kept > 0 {
 		fmt.Printf("ℹ️  Images that another app uses by now, so they stay: %d\n", kept)
 	}
+	return images, nil
+}
 
+// deleteImages deletes the images, and names those that are left if it fails
+func deleteImages(ctx context.Context, cfg awssdk.Config, images []k8s.Image) error {
 	tags := map[string][]string{} // by repository
 	for _, image := range images {
 		tags[image.Repository] = append(tags[image.Repository], image.Tag)

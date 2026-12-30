@@ -41,7 +41,7 @@ func (c *K8sClient) OldImages(ctx context.Context, params AppParams, deployed De
 	var others []unstructured.Unstructured
 	for _, revision := range revisions {
 		labels, isOld := revision.GetLabels(), false
-		if revision.GetNamespace() == params.Namespace && labels["serving.knative.dev/service"] == params.Name &&
+		if revision.GetNamespace() == params.Namespace && labels[appLabel] == params.Name &&
 			labels["serving.knative.dev/routingState"] != "active" && revision.GetName() != deployed.PreviousVersion {
 			number, err := revisionNumber(revision)
 			if err != nil {

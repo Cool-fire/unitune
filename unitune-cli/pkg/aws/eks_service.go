@@ -137,18 +137,25 @@ func (s *EksService) NewK8sClientForEKS(clusterName string, roleArn string, name
 	return k8s.NewK8sClient(restConfig, namespace)
 }
 
-// Connect signs in to AWS and returns a client for the unitune EKS cluster, with the AWS settings and account it uses
-func Connect() (*k8s.K8sClient, aws.Config, string, error) {
+// Connection is a client for the unitune EKS cluster, with the AWS settings and account it uses
+type Connection struct {
+	Client    *k8s.K8sClient
+	Config    aws.Config
+	AccountID string
+}
+
+// Connect signs in to AWS and connects to the unitune EKS cluster
+func Connect() (Connection, error) {
 	cfg, err := GetAwsConfig()
 	if err != nil {
-		return nil, cfg, "", fmt.Errorf("failed to get AWS config: %w", err)
+		return Connection{}, fmt.Errorf("failed to get AWS config: %w", err)
 	}
 	accountID, err := GetAccountID(cfg)
 	if err != nil {
-		return nil, cfg, "", fmt.Errorf("failed to get AWS account ID: %w", err)
+		return Connection{}, fmt.Errorf("failed to get AWS account ID: %w", err)
 	}
 	client, err := ConnectToCluster(cfg, accountID)
-	return client, cfg, accountID, err
+	return Connection{client, cfg, accountID}, err
 }
 
 // ConnectToCluster returns a client for the unitune EKS cluster

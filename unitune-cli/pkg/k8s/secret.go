@@ -202,7 +202,7 @@ func (c *K8sClient) secretUses(ctx context.Context) ([]secretUse, error) {
 		for _, item := range list.Items {
 			app := item.GetName()
 			if source.gvr == revisionGVR {
-				app = item.GetLabels()["serving.knative.dev/service"]
+				app = item.GetLabels()[appLabel]
 			}
 			uses = append(uses, secretUse{app, envSecrets(item.Object, source.podSpec...)})
 		}
