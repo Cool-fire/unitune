@@ -14,7 +14,15 @@ spec:
         autoscaling.knative.dev/scale-to-zero-pod-retention-period: 15m
         serving.knative.dev/progress-deadline: 30m
         {{- end }}
+        {{- if .Nydus }}
+        # shortcut: tells containerd how to pull the image, until containerd 2.5 drops this. By then the kubelet
+        # must do it from the runtimeClassName, which is its feature gate RuntimeClassInImageCriApi
+        io.containerd.cri.runtime-handler: nydus
+        {{- end }}
     spec:
+      {{- if .Nydus }}
+      runtimeClassName: nydus
+      {{- end }}
       {{- if .GPUs }}
       nodeSelector:
         karpenter.k8s.aws/instance-gpu-name: "{{ .GPUType }}"

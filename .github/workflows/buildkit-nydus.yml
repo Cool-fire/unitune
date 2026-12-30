@@ -1,0 +1,43 @@
+name: Publish BuildKit with Nydus
+
+on:
+  push:
+    branches: [main]
+    paths: [buildkit-nydus/**]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: ${{ github.workflow }}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Log in
+        run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          TOKEN: ${{ github.token }}
+      - name: Build and publish the version that the CLI uses
+        run: |
+          image=$(grep -o 'ghcr.io/[^{]*' unitune-cli/pkg/k8s/templates/buildkit_job.yaml)
+          if answer=$(docker buildx imagetools inspect "$image" 2>&1); then
+            echo "::error::$image is already published. Give it a new version in buildkit_job.yaml."
+            exit 1
+          fi
+          # GitHub may also answer "denied" when the package does not exist yet. That is no proof, so a person must decide.
+          expected='not found'
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then expected='not found|denied|forbidden'; fi
+          if ! grep -iE "$expected" <<< "$answer"; then
+            echo "$answer"
+            echo "::error::Cannot tell if $image is already published. If this is its first version, start this workflow by hand."
+            exit 1
+          fi
+          docker build -t "$image" buildkit-nydus
+          docker push "$image"

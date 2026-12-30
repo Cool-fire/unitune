@@ -97,7 +97,7 @@ func TestResolve(t *testing.T) {
 	}
 
 	got, err := resolveIn(t, files)
-	if err != nil || got.Name != "my-app" || got.Port != 8080 || got.Dockerfile != "Dockerfile" || got.MaxScale != 3 {
+	if err != nil || got.Name != "my-app" || *got.Nydus || got.Port != 8080 || got.Dockerfile != "Dockerfile" || got.MaxScale != 3 {
 		t.Errorf("defaults: got %+v, %v", got, err)
 	}
 
@@ -118,12 +118,12 @@ func TestResolve(t *testing.T) {
 	}
 
 	got, err = resolveIn(t, files, "--gpus", "2")
-	if err != nil || got.GPUs != 2 || got.GPUType != "t4" || got.CPU != 100 || got.Memory != 200 {
+	if err != nil || got.GPUs != 2 || got.GPUType != "t4" || !*got.Nydus || got.CPU != 100 || got.Memory != 200 {
 		t.Errorf("gpus: got %+v, %v", got, err)
 	}
-	files["gpu.yaml"] = "gpus: 1\ngpu_type: a10G"
+	files["gpu.yaml"] = "gpus: 1\ngpu_type: a10G\nnydus: false"
 	got, err = resolveIn(t, files, "--gpus", "2", "--gpu-type", "L4", "--config-file", "gpu.yaml")
-	if err != nil || got.GPUs != 1 || got.GPUType != "a10g" {
+	if err != nil || got.GPUs != 1 || got.GPUType != "a10g" || *got.Nydus {
 		t.Errorf("gpus in the config file: got %+v, %v", got, err)
 	}
 
@@ -145,6 +145,7 @@ func TestResolveRejects(t *testing.T) {
 		"unknown.yaml": "max_scales: 7",
 		"name.yaml":    "name: My_App",
 		"no-gpu.yaml":  "gpus: 0",
+		"nydus.yaml":   "nydus: true",
 	}
 	for _, args := range [][]string{
 		{"--cpu", "0"},
@@ -159,6 +160,7 @@ func TestResolveRejects(t *testing.T) {
 		{"--gpus", "1", "--gpu-type", "H100"},
 		{"--gpu-type", "T4"},
 		{"--gpus", "1", "--gpu-type", "T4", "--config-file", "no-gpu.yaml"},
+		{"--config-file", "nydus.yaml"},
 		{"--port", "65536"},
 		{"--dockerfile", "missing"},
 		{"--build-context", "sub"},

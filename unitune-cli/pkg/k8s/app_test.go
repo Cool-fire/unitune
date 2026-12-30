@@ -129,7 +129,33 @@ func TestRenderGPUApp(t *testing.T) {
 	}
 }
 
+// Without Nydus, the YAML is what the testdata files hold
+func TestYAMLWithNydus(t *testing.T) {
+	params := testApp
+	params.GPUs, params.GPUType, params.Nydus = 2, "a10g", true
+	app, appErr := RenderAppYAML(params)
+	job, jobErr := RenderBuildKitJobYAML(BuildKitJobParams{JobName: "job", Namespace: "ns", BuildID: "1", Dockerfile: "Dockerfile", TimeoutSeconds: 3600, Nydus: true})
+	if err := errors.Join(appErr, jobErr); err != nil {
+		t.Fatal(err)
+	}
+	for file, got := range map[string]string{"gpu_nydus_app.yaml": app, "nydus_job.yaml": job} {
+		want, err := os.ReadFile("testdata/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != string(want) {
+			t.Errorf("%s changed:\n%s", file, got)
+		}
+	}
+}
+
 func TestPrepareGPUAppOnOldCluster(t *testing.T) {
+	for _, field := range []string{"nodeSelector", "runtimeClassName"} {
+		testPrepareGPUAppOnOldCluster(t, field)
+	}
+}
+
+func testPrepareGPUAppOnOldCluster(t *testing.T, field string) {
 	serving := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "operator.knative.dev/v1beta1", "kind": "KnativeServing",
 		"metadata": map[string]any{"name": knativeNamespace, "namespace": knativeNamespace},
@@ -138,11 +164,11 @@ func TestPrepareGPUAppOnOldCluster(t *testing.T) {
 	dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), serving)
 	dynamicClient.PrependReactor("patch", "namespaces", func(ktesting.Action) (bool, runtime.Object, error) { return true, serving, nil })
 	dynamicClient.PrependReactor("patch", "services", func(ktesting.Action) (bool, runtime.Object, error) {
-		return true, nil, errors.New("validation failed: must not set the field(s): spec.template.spec.nodeSelector")
+		return true, nil, errors.New("validation failed: must not set the field(s): spec.template.spec." + field)
 	})
 	params := testApp
 	params.GPUs, params.GPUType = 1, "t4"
 	if err := (&K8sClient{dynamic: dynamicClient}).PrepareApp(t.Context(), io.Discard, params); err == nil || !strings.Contains(err.Error(), "unitune configure") {
-		t.Errorf("got %v", err)
+		t.Errorf("%s: got %v", field, err)
 	}
 }

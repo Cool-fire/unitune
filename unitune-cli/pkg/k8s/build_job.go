@@ -209,6 +209,7 @@ func (b *BuildJob) waitForContainerReady(ctx context.Context, podName, container
 	ticker := time.NewTicker(containerReadyInterval)
 	defer ticker.Stop()
 
+	warned := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -229,6 +230,10 @@ func (b *BuildJob) waitForContainerReady(ctx context.Context, podName, container
 			if status := findContainerStatus(statuses, containerName); status != nil {
 				if status.State.Running != nil || status.State.Terminated != nil {
 					return nil
+				}
+				if waiting := status.State.Waiting; waiting != nil && waiting.Reason == "ImagePullBackOff" && !warned {
+					fmt.Fprintf(os.Stderr, "Warning: cannot download the image for building, will keep trying: %s\n", waiting.Message)
+					warned = true
 				}
 			}
 

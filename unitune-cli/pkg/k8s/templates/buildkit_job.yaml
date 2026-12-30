@@ -83,7 +83,7 @@ spec:
               memory: "1Gi"
       containers:
         - name: buildkit
-          image: moby/buildkit:v0.13.0
+          image: {{ if .Nydus }}ghcr.io/cool-fire/buildkit-nydus:v0.35.2-1{{ else }}moby/buildkit:v0.13.0{{ end }}
           securityContext:
             privileged: true
           env:
@@ -124,7 +124,7 @@ spec:
                 {{- if .Secrets }}
                 "$@" \
                 {{- end }}
-                --output type=image,name=${IMAGE_URI},push=true,compression=zstd,oci-mediatypes=true
+                --output type=image,name=${IMAGE_URI},push=true,{{ if .Nydus }}compression=nydus,force-compression=true{{ else }}compression=zstd{{ end }},oci-mediatypes=true
           resources:
             requests:
               cpu: "2"
