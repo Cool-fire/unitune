@@ -137,6 +137,42 @@ nydus: false
 - **A machine that cannot install Nydus** turns itself off and is replaced, so it runs no app at all, also none with `nydus: false`.
 - **While the app runs,** the machine renews its login to the registry by itself.
 
+#### How a GPU app gets its machine and Nydus
+
+The NodePool creates its machines with the EC2NodeClass, so each one gets both the label and the `userData`, its start script and settings.
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
+flowchart TB
+  subgraph setup["From unitune configure"]
+    direction TB
+    NP["<b>NodePool gpu</b><br>gives its machines the label<br>unitune/nydus: 'true'"]
+    RC["<b>RuntimeClass nydus</b><br>nodeSelector: unitune/nydus: 'true'<br>handler: nydus"]
+    NC["<b>EC2NodeClass gpu</b><br>userData: installs Nydus and adds<br>the runtime nydus to containerd"]
+    NP <-. "label = nodeSelector" .-> RC
+    RC <-. "handler = runtime name" .-> NC
+  end
+  CLI["<b>1. unitune deploy</b> writes in the app<br>runtimeClassName: nydus"]
+  subgraph cluster["In the cluster"]
+    direction TB
+    K8S["<b>2. Kubernetes</b> copies the nodeSelector<br>of this RuntimeClass into the app's pod"]
+    KAR["<b>3. Karpenter</b> starts a machine from the<br>NodePool, if no running one fits"]
+    K8S --> KAR
+  end
+  subgraph machine["On the GPU machine"]
+    direction TB
+    UD["On a new machine, <b>userData</b> runs once,<br>before the machine joins the cluster"]
+    KUB["<b>4. The kubelet</b> reads the handler and<br>tells containerd: use the runtime nydus"]
+    CON["<b>5. containerd</b> asks Nydus for the files.<br>The app starts, the rest of the image follows"]
+    UD --> KUB --> CON
+  end
+  setup --> CLI --> cluster --> machine
+```
+
+The machine must also have the app's `--gpu-type`. With `nydus: false`, the app has no `runtimeClassName`,
+so containerd uses its normal runtime and downloads the whole image first.
+For now, `unitune deploy` also gives containerd the name `nydus` in an annotation, as the kubelet does not pass it on when it downloads an image.
+
 ### Look around on a GPU machine
 
 To look around on a running GPU machine, find its id and open a shell. This needs the AWS CLI with its
