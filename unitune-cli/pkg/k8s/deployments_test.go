@@ -142,6 +142,9 @@ func TestListApps(t *testing.T) {
 	for _, pod := range []corev1.Pod{copyOf("true", "true-1", "ready"), copyOf("true", "true-1", "pulling")} {
 		clientset.Tracker().Add(&pod)
 	}
+	namesake := copyOf("true", "true-1", "crashing") // of a deleted app
+	namesake.Labels[appUIDLabel] = "older"
+	clientset.Tracker().Add(&namesake)
 	apps, err := client.ListApps(t.Context())
 	if err != nil || len(apps) != 2 {
 		t.Fatalf("got %+v, %v", apps, err)

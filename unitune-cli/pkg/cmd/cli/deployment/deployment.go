@@ -278,13 +278,13 @@ func deleteImages(ctx context.Context, client *k8s.K8sClient, cfg awssdk.Config,
 	var left []k8s.Image
 	var errs []error
 	for repository, tags := range tags {
-		n, err := aws.DeleteImages(ctx, cfg, repository, tags)
+		n, tagsLeft, err := aws.DeleteImages(ctx, cfg, repository, tags)
 		deleted += n
 		if err != nil {
 			errs = append(errs, err)
-			for _, tag := range tags {
-				left = append(left, k8s.Image{Repository: repository, Tag: tag})
-			}
+		}
+		for _, tag := range tagsLeft {
+			left = append(left, k8s.Image{Repository: repository, Tag: tag})
 		}
 	}
 	if deleted > 0 {

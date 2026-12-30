@@ -64,14 +64,14 @@ func (c *K8sClient) ListApps(ctx context.Context) ([]AppInfo, error) {
 		return nil, fmt.Errorf("failed to list the apps: %w", err)
 	}
 	// All at once, instead of a request per app
-	pods, err := c.pods(ctx, appLabel)
+	pods, err := c.pods(ctx, appUIDLabel)
 	if err != nil {
 		return nil, err
 	}
 	var apps []AppInfo
 	for _, app := range list.Items {
 		apps = append(apps, newAppInfo(&app, slices.DeleteFunc(slices.Clone(pods), func(pod corev1.Pod) bool {
-			return pod.Labels[appLabel] != app.GetName()
+			return pod.Labels[appUIDLabel] != string(app.GetUID())
 		})))
 	}
 	slices.SortFunc(apps, func(a, b AppInfo) int { return strings.Compare(a.Settings.Name, b.Settings.Name) })
@@ -103,7 +103,7 @@ func (c *K8sClient) getApp(ctx context.Context, name string) (*unstructured.Unst
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to read app %s: %w", name, err)
 	}
-	pods, err := c.pods(ctx, appLabel+"="+name)
+	pods, err := c.pods(ctx, appUIDLabel+"="+string(app.GetUID())) // not those of a deleted app with the same name
 	return app, pods, err
 }
 

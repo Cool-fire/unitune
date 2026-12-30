@@ -144,7 +144,7 @@ func startApp(ctx context.Context, client *k8s.K8sClient, cfg awssdk.Config, app
 	tags, err := client.OldImages(ctx, app, deployed)
 	deleted := 0
 	if err == nil {
-		deleted, err = aws.DeleteImages(ctx, cfg, repository, tags)
+		deleted, _, err = aws.DeleteImages(ctx, cfg, repository, tags)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not delete the app's old images, the next deploy tries again: %v\n", err)
