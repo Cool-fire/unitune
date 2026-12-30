@@ -163,7 +163,7 @@ flowchart TB
     direction TB
     UD["On a new machine, <b>userData</b> runs once,<br>before the machine joins the cluster"]
     KUB["<b>4. The kubelet</b> reads the handler and<br>tells containerd: use the runtime nydus"]
-    CON["<b>5. containerd</b> asks Nydus for the files.<br>The app starts, the rest of the image follows"]
+    CON["<b>5. containerd</b> lets Nydus provide the files.<br>The app starts without waiting for all of them"]
     UD --> KUB --> CON
   end
   setup --> CLI --> cluster --> machine
