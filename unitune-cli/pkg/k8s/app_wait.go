@@ -149,6 +149,7 @@ func (w *appWait) failedTooLong(failing bool) bool {
 	}
 	if w.failedSince.IsZero() {
 		w.failedSince = time.Now()
+		return false
 	}
 	return time.Since(w.failedSince) >= appFailureGrace
 }
