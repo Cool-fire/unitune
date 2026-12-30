@@ -170,7 +170,7 @@ func (l *appLogs) withLogs(pods []corev1.Pod, tail bool) []*copyLogs {
 // hasLogs reports whether the app in this pod has started at least once
 func hasLogs(pod corev1.Pod) bool {
 	status := findContainerStatus(pod.Status.ContainerStatuses, appContainer)
-	return status != nil && (status.State.Running != nil || status.State.Terminated != nil || status.LastTerminationState.Terminated != nil)
+	return status != nil && status.State.Running != nil || hasStopped(pod)
 }
 
 // copyName shortens the name of a pod to its version and its random end, such as 00002-x7k9q
@@ -212,7 +212,8 @@ func (l *appLogs) read(ctx context.Context, copy *copyLogs) error {
 	if copy.run >= 0 && copy.run != newest {
 		// The last reader may have missed the end of the run before. Kubernetes keeps only that one.
 		err := l.stream(ctx, copy, corev1.PodLogOptions{Previous: true})
-		if err != nil && !apierrors.IsBadRequest(err) { // that means there is none
+		// A bad request means there is none. After a second failure, the new run matters more.
+		if err != nil && !apierrors.IsBadRequest(err) && !copy.warned {
 			return err
 		}
 	}

@@ -188,7 +188,7 @@ func appState(app *unstructured.Unstructured, pods []corev1.Pod, now time.Time) 
 		return StatusStarting
 	}
 
-	working := statusIdle
+	working, stopped := statusIdle, false
 	for _, pod := range pods {
 		if pod.Labels[revisionLabel] != serving || !isLive(pod) {
 			continue
@@ -199,8 +199,10 @@ func appState(app *unstructured.Unstructured, pods []corev1.Pod, now time.Time) 
 		if isReady(pod) {
 			working = statusRunning
 		}
+		// Knative can notice a crash before it is one by our own count
+		stopped = stopped || !isReady(pod) && hasStopped(pod)
 	}
-	if crashes(serving) {
+	if crashes(serving) || failed && newest == serving && stopped {
 		working = statusCrashing
 	}
 
@@ -232,6 +234,12 @@ func isReady(pod corev1.Pod) bool {
 	return slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
 		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
 	})
+}
+
+// hasStopped reports whether the app in this pod stopped at least once
+func hasStopped(pod corev1.Pod) bool {
+	status := findContainerStatus(pod.Status.ContainerStatuses, appContainer)
+	return status != nil && (status.State.Terminated != nil || status.LastTerminationState.Terminated != nil)
 }
 
 // isCrashing leaves out an app that stopped several times, but has been working since

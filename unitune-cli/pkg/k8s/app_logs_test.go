@@ -180,6 +180,30 @@ func TestFollowLogs(t *testing.T) {
 	}
 }
 
+func TestFollowLogsWithoutPreviousRun(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	pod := copyOf("true", "true-1", "ready")
+	client := newLogsClient(t, func() []corev1.Pod {
+		pod.Status.ContainerStatuses[0].RestartCount++ // from 1 on the first check
+		return []corev1.Pod{pod}
+	}, func(w http.ResponseWriter, _ string, query url.Values) {
+		if query.Has("previous") {
+			http.Error(w, "no such file", http.StatusInternalServerError)
+			return
+		}
+		io.WriteString(w, "2026-01-01T00:00:01Z a\n")
+		if query.Has("sinceTime") { // the new run, which is readable
+			io.WriteString(w, "2026-01-01T00:00:02Z b\n")
+			cancel()
+		}
+	})
+	var messages bytes.Buffer
+	if err := client.AppLogs(ctx, "true", true, io.Discard, &messages); err != nil || !errors.Is(ctx.Err(), context.Canceled) {
+		t.Errorf("never got to the new run: %v, %v", err, ctx.Err())
+	}
+}
+
 type closedWriter struct{}
 
 func (closedWriter) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }

@@ -67,6 +67,9 @@ func copyOf(app, version, state string) corev1.Pod {
 	case "recovered":
 		ready = corev1.ConditionTrue
 		stopped(time.Hour)
+	case "stopped once":
+		stopped(time.Second)
+		status.RestartCount = 1
 	case "stopping":
 		ready = corev1.ConditionTrue
 		pod.DeletionTimestamp = new(metav1.Now())
@@ -108,6 +111,8 @@ func TestAppState(t *testing.T) {
 		"update crashes, still unknown":    {newest: "v2", serving: "v1", ready: "Unknown", pods: []corev1.Pod{v1("ready"), v2("crashing")}, want: "Running, update failed", copies: 2},
 		"crashing":                         {newest: "v1", serving: "v1", ready: "True", pods: []corev1.Pod{v1("crashing")}, want: "Crashing", copies: 1},
 		"crashing, Knative knows":          {newest: "v1", serving: "v1", ready: "False", pods: []corev1.Pod{v1("crashing")}, want: "Crashing", copies: 1},
+		"crashed once, Knative knows":      {newest: "v1", serving: "v1", ready: "False", pods: []corev1.Pod{v1("stopped once")}, want: "Crashing", copies: 1},
+		"cannot start again":               {newest: "v1", serving: "v1", ready: "False", pods: []corev1.Pod{v1("pulling")}, want: "Failed", copies: 1},
 		"crashing between short good runs": {newest: "v1", serving: "v1", ready: "True", pods: []corev1.Pod{v1("flapping")}, want: "Crashing", copies: 1},
 		"crashed an hour ago":              {newest: "v1", serving: "v1", ready: "True", pods: []corev1.Pod{v1("recovered")}, want: "Running", copies: 1},
 		"crashing, and update failed":      {newest: "v2", serving: "v1", ready: "False", pods: []corev1.Pod{v1("crashing")}, want: "Crashing, update failed", copies: 1},
