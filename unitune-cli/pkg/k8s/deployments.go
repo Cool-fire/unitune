@@ -301,13 +301,14 @@ func (c *K8sClient) PrepareDelete(ctx context.Context, name, registry string) (A
 		return AppDeletion{}, err
 	}
 	addresses := []string{d.App.Settings.Image} // its version may not exist yet
-	var others []unstructured.Unstructured
 	for _, revision := range revisions {
 		if d.owns(revision) {
 			addresses = append(addresses, revisionImages(revision)...)
-		} else {
-			others = append(others, revision)
 		}
+	}
+	others, err := c.otherImageUsers(ctx, d)
+	if err != nil {
+		return AppDeletion{}, err
 	}
 	slices.Sort(addresses)
 	addresses = slices.Compact(addresses)
@@ -417,9 +418,30 @@ func (c *K8sClient) appRemains(ctx context.Context, d AppDeletion) (string, erro
 	return fmt.Sprintf("copies that are still stopping: %d", len(pods)), nil
 }
 
+// otherImageUsers returns the versions of all other apps, and those that Knative has yet to create, in the same form
+func (c *K8sClient) otherImageUsers(ctx context.Context, d AppDeletion) ([]unstructured.Unstructured, error) {
+	// First the apps, as a version that is created in between is then in the second list
+	apps, err := c.dynamic.Resource(appGVR).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the apps of all namespaces: %w", err)
+	}
+	users, err := c.revisions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	users = slices.DeleteFunc(users, d.owns)
+	for _, app := range apps.Items {
+		if app.GetUID() != d.uid {
+			spec, _, _ := unstructured.NestedFieldNoCopy(app.Object, "spec", "template", "spec")
+			users = append(users, unstructured.Unstructured{Object: map[string]any{"metadata": app.Object["metadata"], "spec": spec}})
+		}
+	}
+	return users, nil
+}
+
 // StillUnused returns those of the images that no app uses by now. It is for after the app is gone.
 func (c *K8sClient) StillUnused(ctx context.Context, d AppDeletion) ([]Image, error) {
-	revisions, err := c.revisions(ctx)
+	others, err := c.otherImageUsers(ctx, d)
 	if err != nil {
 		return nil, err
 	}
@@ -427,5 +449,5 @@ func (c *K8sClient) StillUnused(ctx context.Context, d AppDeletion) ([]Image, er
 	for _, image := range d.Images {
 		addresses = append(addresses, d.registry+"/"+image.String())
 	}
-	return unusedImages(d.registry, addresses, revisions)
+	return unusedImages(d.registry, addresses, others)
 }

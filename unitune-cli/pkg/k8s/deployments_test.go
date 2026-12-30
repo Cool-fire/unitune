@@ -220,6 +220,8 @@ func TestPrepareDelete(t *testing.T) {
 	params.Image = image("v3")
 	elsewhere := revisionOf("other", "other-1", image("v1"))
 	elsewhere.SetNamespace("other")
+	notYet := testApp
+	notYet.Name, notYet.Image = "other", image("v1")
 	namesake := revisionOf("true", "true-9", image("v1")) // the same name, but not the same app
 	namesake.SetLabels(map[string]string{appLabel: "true", appUIDLabel: "newer"})
 
@@ -229,10 +231,11 @@ func TestPrepareDelete(t *testing.T) {
 		kept   []string
 		reason string
 	}{
-		"all versions":          {want: []string{"team/app:v2", "unitune:v1", "unitune:v3"}, kept: []string{"unitune:stable", "2.dkr.ecr.us-east-1.amazonaws.com/unitune:v1"}},
-		"shared, any namespace": {others: []runtime.Object{elsewhere}, want: []string{"team/app:v2", "unitune:v3"}},
-		"shared with namesake":  {others: []runtime.Object{namesake}, want: []string{"team/app:v2", "unitune:v3"}},
-		"another uses a digest": {others: []runtime.Object{revisionOf("other", "other-1", registry+"/unitune@sha256:12")}, reason: "other-1 uses an image by its digest"},
+		"all versions":            {want: []string{"team/app:v2", "unitune:v1", "unitune:v3"}, kept: []string{"unitune:stable", "2.dkr.ecr.us-east-1.amazonaws.com/unitune:v1"}},
+		"shared, any namespace":   {others: []runtime.Object{elsewhere}, want: []string{"team/app:v2", "unitune:v3"}},
+		"shared with namesake":    {others: []runtime.Object{namesake}, want: []string{"team/app:v2", "unitune:v3"}},
+		"shared, version to come": {others: []runtime.Object{deployedApp(t, notYet, "", "", "Unknown", "")}, want: []string{"team/app:v2", "unitune:v3"}},
+		"another uses a digest":   {others: []runtime.Object{revisionOf("other", "other-1", registry+"/unitune@sha256:12")}, reason: "other-1 uses an image by its digest"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			client, _ := newSecretClient(nil, append(tc.others, deployedApp(t, params, "true-1", "true-1", "True", ""), // version 3 does not exist yet

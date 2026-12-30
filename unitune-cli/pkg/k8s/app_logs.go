@@ -27,7 +27,8 @@ const appLogsTailLines = 100 // per copy
 type appLogs struct {
 	client *K8sClient
 	follow bool
-	copies map[types.UID]*copyLogs
+	copies map[types.UID]*copyLogs // that still exist
+	known  int                     // copies so far, also those that are gone
 
 	mu       sync.Mutex // guards the rest, so that lines of different copies do not mix
 	out      io.Writer
@@ -119,8 +120,9 @@ func (l *appLogs) readOn(ctx context.Context, name string, copies []*copyLogs) e
 
 		info, pods, err := l.client.describeApp(ctx, name)
 		if errors.Is(err, errNoApp) {
-			readers.Wait() // for the last words of its copies
-			l.say("App %s was deleted.", name)
+			l.say("App %s was deleted. This ends once its copies have stopped.", name)
+			time.AfterFunc(copiesStopTimeout, func() { stop(nil) })
+			readers.Wait()
 			return nil
 		}
 		if err != nil {
@@ -136,6 +138,9 @@ func (l *appLogs) readOn(ctx context.Context, name string, copies []*copyLogs) e
 // withLogs returns the copies that have logs, oldest first. With more than one, it turns on the marks.
 func (l *appLogs) withLogs(pods []corev1.Pod, tail bool) []*copyLogs {
 	var copies []*copyLogs
+	maps.DeleteFunc(l.copies, func(uid types.UID, copy *copyLogs) bool {
+		return !copy.reading.Load() && !slices.ContainsFunc(pods, func(pod corev1.Pod) bool { return pod.UID == uid })
+	})
 	slices.SortFunc(pods, func(a, b corev1.Pod) int { return a.CreationTimestamp.Compare(b.CreationTimestamp.Time) })
 	for _, pod := range pods {
 		if !hasLogs(pod) {
@@ -145,6 +150,7 @@ func (l *appLogs) withLogs(pods []corev1.Pod, tail bool) []*copyLogs {
 		if copy == nil {
 			copy = &copyLogs{pod: pod.Name, name: copyName(pod), run: -1, tail: tail}
 			l.copies[pod.UID] = copy
+			l.known++
 		}
 		copy.newest.Store(int32(restarts(pod)))
 		copies = append(copies, copy)
@@ -152,7 +158,7 @@ func (l *appLogs) withLogs(pods []corev1.Pod, tail bool) []*copyLogs {
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.marked && len(l.copies) > 1 {
+	if !l.marked && l.known > 1 {
 		l.marked = true
 		if !tail {
 			fmt.Fprintln(l.messages, "ℹ️  Another copy has started, so from here each line begins with the name of its copy.")

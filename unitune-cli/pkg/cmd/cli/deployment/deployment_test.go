@@ -136,6 +136,8 @@ func TestDeleteApp(t *testing.T) {
 					requests = append(requests, "DELETE app "+string(options.Preconditions))
 					deleted = true
 					io.WriteString(w, `{}`)
+				case strings.HasSuffix(r.URL.Path, "/v1/services"):
+					io.WriteString(w, `{"apiVersion":"serving.knative.dev/v1","kind":"ServiceList","items":[]}`)
 				default:
 					requests = append(requests, getApp)
 					io.WriteString(w, object("Service", "app", "", `{"template":{"spec":`+containers(tag("v1"))+`}}`))
