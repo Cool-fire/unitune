@@ -114,6 +114,16 @@ func TestResolve(t *testing.T) {
 		got.Readiness == nil || got.Readiness.HTTPGet.Path != "/health" {
 		t.Errorf("config file: got %+v, %v", got, err)
 	}
+
+	files["secrets.yaml"] = "secrets: [three]"
+	got, err = resolveIn(t, files, "--secret", "one", "--secret", "two")
+	if err != nil || !slices.Equal(got.Secrets, []string{"one", "two"}) {
+		t.Errorf("secrets: got %v, %v", got.Secrets, err)
+	}
+	got, err = resolveIn(t, files, "--secret", "one", "--secret", "two", "--config-file", "secrets.yaml")
+	if err != nil || !slices.Equal(got.Secrets, []string{"three"}) {
+		t.Errorf("secrets in the config file: got %v, %v", got.Secrets, err)
+	}
 }
 
 func TestResolveRejects(t *testing.T) {
@@ -138,6 +148,9 @@ func TestResolveRejects(t *testing.T) {
 		{"--config-file", "missing.yaml"},
 		{"--config-file", "unknown.yaml"},
 		{"--config-file", "name.yaml"},
+		{"--secret", "a", "--secret", "a"},
+		{"--secret", "a,b"},
+		{"--secret", ""},
 	} {
 		if got, err := resolveIn(t, files, args...); err == nil {
 			t.Errorf("%v was accepted: %+v", args, got)

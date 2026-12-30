@@ -1,0 +1,112 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: "job"
+  namespace: "ns"
+  labels:
+    app: unitune-builder
+    build-id: "1"
+spec:
+  ttlSecondsAfterFinished: 3600 # a client that was offline can still read the result
+  backoffLimit: 2
+  activeDeadlineSeconds: 3600
+  template:
+    metadata:
+      labels:
+        app: unitune-builder
+        build-id: "1"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: ""
+      nodeSelector:
+        kubernetes.io/os: linux
+        karpenter.sh/capacity-type: on-demand
+      volumes:
+        - name: build-context
+          emptyDir:
+            sizeLimit: 10Gi # holds the archive and the extracted copy
+        - name: docker-config
+          emptyDir:
+            sizeLimit: 10Mi
+      initContainers:
+        - name: aws-setup
+          image: public.ecr.aws/aws-cli/aws-cli:2.44.8
+          env:
+            - name: S3_BUCKET
+              value: ""
+            - name: S3_KEY
+              value: ""
+            - name: ECR_REGISTRY
+              value: ""
+            - name: AWS_REGION
+              value: ""
+          volumeMounts:
+            - name: build-context
+              mountPath: /build
+            - name: docker-config
+              mountPath: /docker-config
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -e
+              echo "[1/2] Downloading build context from s3://${S3_BUCKET}/${S3_KEY}"
+              aws s3 cp "s3://${S3_BUCKET}/${S3_KEY}" /build/context.tar
+              echo "[2/2] Configuring ECR authentication"
+              mkdir -p /docker-config/.docker
+              ECR_PASSWORD=$(aws ecr get-login-password --region ${AWS_REGION})
+              cat > /docker-config/.docker/config.json <<EOF
+              {
+                "auths": {
+                  "${ECR_REGISTRY}": {
+                    "auth": "$(printf "AWS:%s" "${ECR_PASSWORD}" | base64 -w 0)"
+                  }
+                }
+              }
+              EOF
+              unset ECR_PASSWORD
+              echo "✓ Init complete"
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+      containers:
+        - name: buildkit
+          image: moby/buildkit:v0.13.0
+          securityContext:
+            privileged: true
+          env:
+            - name: IMAGE_URI
+              value: "/:"
+            - name: DOCKERFILE
+              value: "Dockerfile"
+            - name: DOCKER_CONFIG
+              value: "/docker-config/.docker"
+          volumeMounts:
+            - name: build-context
+              mountPath: /build
+            - name: docker-config
+              mountPath: /docker-config
+              readOnly: true
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              mkdir -p /build/src
+              tar -xf /build/context.tar -C /build/src
+              buildctl-daemonless.sh build \
+                --progress=plain \
+                --frontend dockerfile.v0 \
+                --local context=/build/src \
+                --local dockerfile=/build/src \
+                --opt filename="${DOCKERFILE}" \
+                --output type=image,name=${IMAGE_URI},push=true,compression=zstd,oci-mediatypes=true
+          resources:
+            requests:
+              cpu: "2"
+              memory: "4Gi"
+            limits:
+              cpu: "4"
+              memory: "8Gi"

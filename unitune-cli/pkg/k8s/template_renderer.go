@@ -24,6 +24,7 @@ type BuildKitJobParams struct {
 	Dockerfile         string // Path inside the build context
 	AWSRegion          string // From AWS config
 	TimeoutSeconds     int64  // Kubernetes stops the build after this, even if the CLI is gone
+	Secrets            []string
 }
 
 // ImageURI is the full address the image is pushed to

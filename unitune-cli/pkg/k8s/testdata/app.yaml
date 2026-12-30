@@ -1,0 +1,24 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: "true"
+  namespace: "apps"
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/min-scale: "0"
+        autoscaling.knative.dev/max-scale: "3"
+    spec:
+      containerConcurrency: 100
+      containers:
+        - image: "repo/app:1"
+          ports:
+            - containerPort: 8080
+          resources:
+            # No CPU limit, so an app can start faster on CPU that nobody else is using
+            requests:
+              cpu: "100m"
+              memory: "200Mi"
+            limits:
+              memory: "200Mi"

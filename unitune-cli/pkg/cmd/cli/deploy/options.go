@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Cool-fire/unitune/pkg/k8s"
 	"github.com/spf13/pflag"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -32,6 +33,7 @@ type AppSettings struct {
 	Dockerfile   string        `json:"dockerfile"`
 	BuildContext string        `json:"build_context"`
 	Readiness    *corev1.Probe `json:"readiness"`
+	Secrets      []string      `json:"secrets"`
 }
 
 func (s *AppSettings) bindFlags(fs *pflag.FlagSet) {
@@ -43,6 +45,7 @@ func (s *AppSettings) bindFlags(fs *pflag.FlagSet) {
 	fs.IntVar(&s.Port, "port", 0, "Port the app listens on (default: EXPOSE in the Dockerfile, else 80)")
 	fs.StringVar(&s.Dockerfile, "dockerfile", "", "Path to the Dockerfile (default: Dockerfile in the build context)")
 	fs.StringVar(&s.BuildContext, "build-context", ".", "Folder to build")
+	fs.StringArrayVar(&s.Secrets, "secret", nil, "`NAME` of a secret for the build and the app (repeatable)")
 }
 
 // resolve applies the config file, fills in what was left out and checks the result.
@@ -110,6 +113,14 @@ func (s *AppSettings) resolvePaths() (string, error) {
 func (s *AppSettings) validate() error {
 	if errs := validation.IsDNS1035Label(s.Name); len(errs) > 0 {
 		return fmt.Errorf("invalid app name %q: %s", s.Name, strings.Join(errs, "; "))
+	}
+	for i, name := range s.Secrets {
+		if err := k8s.ValidateSecretName(name); err != nil {
+			return err
+		}
+		if slices.Contains(s.Secrets[:i], name) {
+			return fmt.Errorf("secret %s is listed twice", name)
+		}
 	}
 	switch {
 	case s.CPU < 1:

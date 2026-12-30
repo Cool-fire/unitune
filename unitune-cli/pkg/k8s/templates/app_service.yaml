@@ -25,3 +25,10 @@ spec:
           {{- if .Readiness }}
           readinessProbe: {{ json .Readiness }}
           {{- end }}
+          {{- if .Secrets }}
+          envFrom:
+            {{- range .Secrets }}
+            - secretRef:
+                name: "{{ . }}"
+            {{- end }}
+          {{- end }}

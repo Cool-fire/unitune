@@ -28,6 +28,15 @@ spec:
         - name: docker-config
           emptyDir:
             sizeLimit: 10Mi
+        {{- if .Secrets }}
+        - name: build-secrets
+          projected:
+            sources:
+              {{- range .Secrets }}
+              - secret:
+                  name: "{{ . }}"
+              {{- end }}
+        {{- end }}
       initContainers:
         - name: aws-setup
           image: public.ecr.aws/aws-cli/aws-cli:2.44.8
@@ -90,18 +99,31 @@ spec:
             - name: docker-config
               mountPath: /docker-config
               readOnly: true
+            {{- if .Secrets }}
+            - name: build-secrets
+              mountPath: /build-secrets
+              readOnly: true
+            {{- end }}
           command: ["/bin/sh", "-c"]
           args:
             - |
               set -e
               mkdir -p /build/src
               tar -xf /build/context.tar -C /build/src
+              {{- if .Secrets }}
+              for file in /build-secrets/*; do # one file per key
+                set -- "$@" --secret "id=${file##*/},src=${file}"
+              done
+              {{- end }}
               buildctl-daemonless.sh build \
                 --progress=plain \
                 --frontend dockerfile.v0 \
                 --local context=/build/src \
                 --local dockerfile=/build/src \
                 --opt filename="${DOCKERFILE}" \
+                {{- if .Secrets }}
+                "$@" \
+                {{- end }}
                 --output type=image,name=${IMAGE_URI},push=true,compression=zstd,oci-mediatypes=true
           resources:
             requests:
