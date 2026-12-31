@@ -3,12 +3,14 @@ package aws
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/Cool-fire/unitune/pkg/k8s"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/eks"
+	"github.com/aws/aws-sdk-go-v2/service/eks/types"
 	"golang.org/x/oauth2"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/transport"
@@ -164,6 +166,10 @@ func ConnectToCluster(cfg aws.Config, accountID string) (*k8s.K8sClient, error) 
 	clusterAdminRoleArn := fmt.Sprintf("arn:aws:iam::%s:role/%s-admin", accountID, defaultClusterName)
 
 	client, err := NewEksService(cfg).NewK8sClientForEKS(defaultClusterName, clusterAdminRoleArn, k8s.BuildNamespace)
+	var notFound *types.ResourceNotFoundException
+	if errors.As(err, &notFound) {
+		return nil, fmt.Errorf("no unitune cluster found in %s: create one with `unitune configure`, or check AWS_REGION", cfg.Region)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to EKS: %w", err)
 	}
