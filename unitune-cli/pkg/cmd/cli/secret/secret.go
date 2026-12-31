@@ -17,18 +17,6 @@ import (
 // Knative sets these in every app, so a secret could not
 var knativeVariables = []string{"PORT", "K_SERVICE", "K_CONFIGURATION", "K_REVISION"}
 
-func connect() (*k8s.K8sClient, error) {
-	cfg, err := aws.GetAwsConfig()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get AWS config: %w", err)
-	}
-	accountID, err := aws.GetAccountID(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get AWS account ID: %w", err)
-	}
-	return aws.ConnectToCluster(cfg, accountID)
-}
-
 // parseValues turns KEY and KEY=VALUE arguments into the content of a secret.
 // The value of a lone KEY comes from the environment, else from ask.
 // Errors leave out the argument, because a mistyped one can hold a value.
@@ -112,11 +100,11 @@ KEY=VALUE leaves the value in your shell history.`,
 			if err != nil {
 				return err
 			}
-			client, err := connect()
+			cluster, err := aws.Connect()
 			if err != nil {
 				return err
 			}
-			replaced, err := client.SaveSecret(c.Context(), name, data)
+			replaced, err := cluster.Client.SaveSecret(c.Context(), name, data)
 			if err != nil {
 				return err
 			}
@@ -136,11 +124,11 @@ func newListCommand() *cobra.Command {
 		Short: "Show the names and keys of all secrets, not their values",
 		Args:  cobra.NoArgs,
 		RunE: func(c *cobra.Command, args []string) error {
-			client, err := connect()
+			cluster, err := aws.Connect()
 			if err != nil {
 				return err
 			}
-			secrets, err := client.ListSecrets(c.Context())
+			secrets, err := cluster.Client.ListSecrets(c.Context())
 			if err != nil {
 				return err
 			}
@@ -168,11 +156,11 @@ func newDeleteCommand() *cobra.Command {
 			if err := k8s.ValidateSecretName(args[0]); err != nil {
 				return err
 			}
-			client, err := connect()
+			cluster, err := aws.Connect()
 			if err != nil {
 				return err
 			}
-			if err := client.DeleteSecret(c.Context(), args[0]); err != nil {
+			if err := cluster.Client.DeleteSecret(c.Context(), args[0]); err != nil {
 				return err
 			}
 			fmt.Printf("✅ Secret %s deleted\n", args[0])

@@ -126,8 +126,8 @@ func (s *AppSettings) resolvePaths() (string, error) {
 }
 
 func (s *AppSettings) validate() error {
-	if errs := validation.IsDNS1035Label(s.Name); len(errs) > 0 {
-		return fmt.Errorf("invalid app name %q: %s", s.Name, strings.Join(errs, "; "))
+	if err := k8s.ValidateAppName(s.Name); err != nil {
+		return err
 	}
 	for i, name := range s.Secrets {
 		if err := k8s.ValidateSecretName(name); err != nil {

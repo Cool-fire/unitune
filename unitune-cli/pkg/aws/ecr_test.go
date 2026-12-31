@@ -3,6 +3,7 @@ package aws
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,9 +38,12 @@ func TestDeleteImages(t *testing.T) {
 				}
 				return 200, `{"imageIds":[{"imageTag":"v0"}],"failures":[` + tc.failure + `]}`
 			})
-			count, err := DeleteImages(t.Context(), cfg, "unitune", tags)
+			count, left, err := DeleteImages(t.Context(), cfg, "unitune", tags)
 			if (tc.wantErr == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
 				t.Errorf("got %v, want %q", err, tc.wantErr)
+			}
+			if tc.wantErr == "" && left != nil || tc.wantErr != "" && !slices.Equal(left, tags[1:]) { // v0 is confirmed
+				t.Errorf("reports %v as left", left)
 			}
 			if count != 2 { // one per request
 				t.Errorf("counted %d", count)
@@ -49,7 +53,7 @@ func TestDeleteImages(t *testing.T) {
 			}
 		})
 	}
-	if _, err := DeleteImages(t.Context(), aws.Config{}, "unitune", nil); err != nil { // sends nothing
+	if _, _, err := DeleteImages(t.Context(), aws.Config{}, "unitune", nil); err != nil { // sends nothing
 		t.Error(err)
 	}
 }

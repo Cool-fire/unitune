@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"os"
 
 	"github.com/Cool-fire/unitune/pkg/k8s"
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -136,9 +137,30 @@ func (s *EksService) NewK8sClientForEKS(clusterName string, roleArn string, name
 	return k8s.NewK8sClient(restConfig, namespace)
 }
 
+// Connection is a client for the unitune EKS cluster, with the AWS settings and account it uses
+type Connection struct {
+	Client    *k8s.K8sClient
+	Config    aws.Config
+	AccountID string
+}
+
+// Connect signs in to AWS and connects to the unitune EKS cluster
+func Connect() (Connection, error) {
+	cfg, err := GetAwsConfig()
+	if err != nil {
+		return Connection{}, fmt.Errorf("failed to get AWS config: %w", err)
+	}
+	accountID, err := GetAccountID(cfg)
+	if err != nil {
+		return Connection{}, fmt.Errorf("failed to get AWS account ID: %w", err)
+	}
+	client, err := ConnectToCluster(cfg, accountID)
+	return Connection{client, cfg, accountID}, err
+}
+
 // ConnectToCluster returns a client for the unitune EKS cluster
 func ConnectToCluster(cfg aws.Config, accountID string) (*k8s.K8sClient, error) {
-	fmt.Println("🔌 Connecting to EKS cluster...")
+	fmt.Fprintln(os.Stderr, "🔌 Connecting to EKS cluster...") // stdout can hold the logs of an app
 	clusterAdminRoleArn := fmt.Sprintf("arn:aws:iam::%s:role/%s-admin", accountID, defaultClusterName)
 
 	client, err := NewEksService(cfg).NewK8sClientForEKS(defaultClusterName, clusterAdminRoleArn, k8s.BuildNamespace)

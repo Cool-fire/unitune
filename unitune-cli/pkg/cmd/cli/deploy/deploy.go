@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"slices"
 	"syscall"
 	"time"
 
@@ -143,10 +142,9 @@ func startApp(ctx context.Context, client *k8s.K8sClient, cfg awssdk.Config, app
 	fmt.Println("   Anyone with this URL can use the app, over plain HTTP.")
 
 	tags, err := client.OldImages(ctx, app, deployed)
-	tags = slices.DeleteFunc(tags, func(tag string) bool { return !builtTag.MatchString(tag) }) // someone else's
 	deleted := 0
 	if err == nil {
-		deleted, err = aws.DeleteImages(ctx, cfg, repository, tags)
+		deleted, _, err = aws.DeleteImages(ctx, cfg, repository, tags)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: could not delete the app's old images, the next deploy tries again: %v\n", err)
