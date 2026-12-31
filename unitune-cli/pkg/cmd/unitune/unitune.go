@@ -19,6 +19,10 @@ Unitune provisions optimized Kubernetes clusters with:
   • EKS with Karpenter for GPU/CPU autoscaling
   • Pre-configured node pools for ML workloads
   • VPC with proper networking setup`,
+		SilenceErrors: true, // main prints them
+		PersistentPreRun: func(cmd *cobra.Command, args []string) {
+			cmd.SilenceUsage = true // the flags and arguments are fine, so the usage would only hide the error
+		},
 	}
 
 	c.AddCommand(

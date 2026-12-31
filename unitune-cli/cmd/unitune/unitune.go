@@ -6,6 +6,9 @@ import (
 )
 
 func main() {
-	err := unitune.NewCommand().Execute()
+	c, err := unitune.NewCommand().ExecuteC()
+	if err != nil && !c.HasParent() { // an unknown command, for which cobra shows no usage
+		c.PrintErrf("Run '%s --help' for usage.\n", c.CommandPath())
+	}
 	cmd.CheckError(err)
 }
