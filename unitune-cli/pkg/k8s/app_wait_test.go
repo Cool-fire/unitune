@@ -85,6 +85,7 @@ func TestDeployApp(t *testing.T) {
 
 				var out bytes.Buffer
 				got, err := client.DeployApp(t.Context(), &out, testApp)
+				got.Key, got.KeyIsNew = "", false // has its own test
 				if want := (DeployedApp{URL: "http://app", PreviousVersion: "app-1"}); tc.wantErr == "" && (err != nil || got != want) {
 					t.Errorf("got %+v, %v", got, err)
 				}

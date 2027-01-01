@@ -192,7 +192,7 @@ func TestDescribeApp(t *testing.T) {
 			settings: testApp, problem: "downloading the image"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			client, clientset := newSecretClient(nil, tc.app)
+			client, clientset := newSecretClient(nil, tc.app, servingWith(true))
 			for _, pod := range tc.pods {
 				clientset.Tracker().Add(&pod)
 			}

@@ -11,7 +11,7 @@ Then, in a folder with a `Dockerfile`:
 unitune deploy --cpu 500 --memory 512 --max-scale 5
 ```
 
-This builds the image, runs it and prints a public URL such as `http://my-app.unitune-apps.1.2.3.4.sslip.io`.
+This builds the image, runs it and prints its URL, such as `http://my-app.unitune-apps.1.2.3.4.sslip.io`, and the [key](#protected-apps) that requests need.
 The app is named after the folder. Deploying the same name again updates that app at the same URL.
 
 | Option | Default | Meaning |
@@ -27,6 +27,7 @@ The app is named after the folder. Deploying the same name again updates that ap
 | `--build-context` | `.` | Folder to build |
 | `--config-file` | | YAML file with the settings below, which wins over flags |
 | `--secret` | | [Secret](#secrets) for the build and the app, repeatable |
+| `--public` | | Let anyone with the URL use the app, without a [key](#protected-apps) |
 | `--timeout` | `1h` | Longest time the build may take |
 | `--dry-run` | | Print the Kubernetes YAML and stop |
 
@@ -45,10 +46,34 @@ port: 8080
 dockerfile: ./Dockerfile
 build_context: .
 secrets: [hugging-face]
+public: false # true lets anyone with the URL use the app
 readiness: # the app gets requests once this answers
   httpGet:
     path: /health
 ```
+
+### Protected apps
+
+An app only answers requests that carry its key. Others get a `401` and do not start an idle app.
+The first deploy makes the key and prints it, and later deploys keep it.
+
+```bash
+KEY=$(unitune deployment key my-app)       # show the key
+curl -H "Authorization: Bearer $KEY" http://my-app.unitune-apps.1.2.3.4.sslip.io
+unitune deployment key my-app --new        # replace it, for example because it leaked
+unitune deploy --public                    # no key needed
+```
+
+- **OpenAI-style clients** send this header by themselves: give them the key as their API key.
+- **There is no HTTPS yet,** so the key travels unencrypted. It stops strangers, not someone who can read your traffic.
+- **`--public`** belongs in every deploy of a public app, or in its config file. A deploy without it protects the app again.
+- **Websites** need `--public`, as a browser does not send the key. So do apps that use the `Authorization` header for their own login.
+- **Apps that call each other** need the key too, also inside the cluster.
+- **Existing cluster:** run `unitune configure` again. From then on, each app from before refuses all requests until you
+  deploy it again or run `unitune deployment key my-app --new`.
+- **Anyone with admin access** to the cluster can read the keys.
+- **The check** runs in the cluster, as the image `ghcr.io/cool-fire/app-guard` from the folder [`app-guard`](app-guard). It must be public.
+  If the check does not run, all requests are refused.
 
 ### Secrets
 
@@ -81,7 +106,8 @@ RUN --mount=type=secret,id=HUGGING_FACE_HUB_TOKEN \
 unitune deployment list                # every app, what it is doing and its URL
 unitune deployment describe my-app     # status, settings, and what is wrong
 unitune deployment logs my-app         # the last 100 lines of each copy, -f keeps following
-unitune deployment delete my-app       # the app and its images, --yes skips the question
+unitune deployment key my-app          # the key that requests need, --new replaces it
+unitune deployment delete my-app       # the app, its key and its images, --yes skips the question
 ```
 
 ```
@@ -100,17 +126,17 @@ my-site   Idle                    0       -     http://my-site.unitune-apps.1.2.
 | `..., update failed` | The newest version does not work, so the one before keeps serving |
 
 - **Copies** that start or crash count too, as they cost money. Copies that are stopping do not count.
-- **Logs disappear with their copy.** An idle app has none, and unitune stores none. `logs` does not start the app: open its URL first.
+- **Logs disappear with their copy.** An idle app has none, and unitune stores none. `logs` does not start the app: send it a request first.
 - **Several copies:** each log line starts with its copy, such as `[00002-x7k9q]`: version 2, and a random name.
 - **`logs -f`** goes on by itself after a lost connection or a restart of the app. If an app restarts twice within seconds, lines in between can be missing.
-- **`delete` cannot be undone.** It also deletes the app's images, except those that another app uses or that unitune did not build.
+- **`delete` cannot be undone.** It also deletes the app's key, and its images, except those that another app uses or that unitune did not build.
   That needs the AWS permission `ecr:BatchDeleteImage`. If it fails, `delete` prints the images that are left, as no later command finds them.
 - **Secrets stay.** Delete them with `unitune secret delete`.
 - **An app that is being deployed** while you delete it comes back once its build is done.
 
 ### Good to know
 
-- Anyone with the URL can use the app, over plain HTTP.
+- Apps are only reachable over plain HTTP. Anyone with the URL can use an app that is deployed with `--public`.
 - An idle app stops. The next request waits while it starts, which can take a minute or two if it needs a new machine. `--min-scale 1` avoids that, but keeps a machine running.
 - A request can take at most 5 minutes.
 - If a new version fails to start, the previous one keeps serving.
@@ -165,7 +191,7 @@ nydus: false
 
 - **Existing cluster:** run `unitune configure` again.
 - **Building** uses the image `ghcr.io/cool-fire/buildkit-nydus`, made from the folder [`buildkit-nydus`](buildkit-nydus). It must be public.
-  In a fork, change the name in `templates/buildkit_job.yaml` and `testdata/nydus_job.yaml` in `unitune-cli/pkg/k8s`, run the workflow "Publish BuildKit with Nydus",
+  In a fork, change the name in `templates/buildkit_job.yaml` and `testdata/nydus_job.yaml` in `unitune-cli/pkg/k8s`, run the workflow "Publish images",
   then set the package to public once: on GitHub, open the package > Package settings > Change visibility.
 - **A machine that cannot install Nydus** turns itself off and is replaced, so it runs no app at all, also none with `nydus: false`.
 - **While the app runs,** the machine renews its login to the registry by itself.

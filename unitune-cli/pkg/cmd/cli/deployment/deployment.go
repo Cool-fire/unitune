@@ -97,6 +97,7 @@ func printApp(out io.Writer, app k8s.AppInfo) error {
 	fmt.Fprintln(out, settings.Name)
 	row("Status", app.Status)
 	row("URL", cmp.Or(app.URL, "none yet"))
+	row("Access", app.Access)
 	row("Serving", cmp.Or(app.Serving, "none"))
 	row("Newest", cmp.Or(app.Newest, "none yet"))
 	if app.Problem != "" {
@@ -165,12 +166,50 @@ The logs of a copy are gone once it stops. An idle app has none, and this comman
 	return c
 }
 
+func newKeyCommand() *cobra.Command {
+	var replace bool
+	c := &cobra.Command{
+		Use:   "key NAME",
+		Short: "Show the key that requests to an app need, or replace it",
+		Long: `Show the key that requests to an app need, or replace it.
+
+Only the key goes to standard output, so it can be used in a script.`,
+		Example: `  KEY=$(unitune deployment key my-app)
+  curl -H "Authorization: Bearer $KEY" http://...`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(c *cobra.Command, args []string) error {
+			if err := k8s.ValidateAppName(args[0]); err != nil {
+				return err
+			}
+			cluster, err := aws.Connect()
+			if err != nil {
+				return err
+			}
+			return printKey(c.Context(), cluster.Client, args[0], replace, os.Stdout, os.Stderr)
+		},
+	}
+	c.Flags().BoolVar(&replace, "new", false, "Replace the key. The old one stops working within seconds")
+	return c
+}
+
+func printKey(ctx context.Context, client *k8s.K8sClient, name string, replace bool, out, messages io.Writer) error {
+	key, err := client.AppKey(ctx, name, replace)
+	if err != nil {
+		return err
+	}
+	if replace {
+		fmt.Fprintf(messages, "🔑 New key of app %s. An old one stops working within seconds.\n", name)
+	}
+	_, err = fmt.Fprintln(out, key)
+	return err
+}
+
 func newDeleteCommand() *cobra.Command {
 	var skipConfirm bool
 	c := &cobra.Command{
 		Use:   "delete NAME",
-		Short: "Delete an app and its images",
-		Long: `Delete an app and its images. This cannot be undone, and its URL stops working at once.
+		Short: "Delete an app, its key and its images",
+		Long: `Delete an app, its key and its images. This cannot be undone, and its URL stops working at once.
 
 Images that another app uses or that unitune did not build stay, and so do secrets.
 The images are deleted once all copies have stopped, which can take up to 6 minutes.`,
@@ -227,6 +266,9 @@ func deleteApp(ctx context.Context, client *k8s.K8sClient, cfg awssdk.Config, re
 	if err := client.DeleteApp(ctx, d); err != nil {
 		return err
 	}
+	if err := client.DeleteKey(ctx, name); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: the key is left, and a new app with this name would get it again: %v\n", err)
+	}
 	fmt.Printf("🗑️  App %s is deleted. Waiting until its copies have stopped (up to 6 minutes)...\n", name)
 	if err := client.WaitUntilStopped(ctx, d); err != nil {
 		return imagesLeft(fmt.Errorf("app %s is deleted, but its copies may still be stopping: %w", name, err), d.Images)
@@ -249,6 +291,7 @@ func deleteApp(ctx context.Context, client *k8s.K8sClient, cfg awssdk.Config, re
 func printDeletion(d k8s.AppDeletion) {
 	fmt.Printf("\n⚠️  This deletes app %s, which cannot be undone:\n", d.App.Settings.Name)
 	fmt.Printf("   %s stops working, copies that stop: %d\n", cmp.Or(d.App.URL, "its URL"), d.App.Copies)
+	fmt.Println("   Its key, if it has one")
 	for _, image := range d.Images {
 		fmt.Printf("   Image %s\n", image)
 	}
@@ -326,8 +369,8 @@ func imagesLeft(err error, images []k8s.Image) error {
 func NewCommand() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "deployment",
-		Short: "Show and delete the apps that `unitune deploy` made",
+		Short: "Show, protect and delete the apps that `unitune deploy` made",
 	}
-	c.AddCommand(newListCommand(), newDescribeCommand(), newLogsCommand(), newDeleteCommand())
+	c.AddCommand(newListCommand(), newDescribeCommand(), newLogsCommand(), newKeyCommand(), newDeleteCommand())
 	return c
 }

@@ -33,6 +33,7 @@ type AppInfo struct {
 	Serving string // newest version that works, or ""
 	Newest  string // newest version, also if it does not work
 	Problem string // what keeps the app from running, or "". Only DescribeApp fills it in.
+	Access  string // who can use the app. Only DescribeApp fills it in.
 
 	Settings AppParams // of the newest version
 	Running  AppParams // of a copy, one that serves if possible. The same as Settings if there is no copy.
@@ -70,6 +71,10 @@ func (c *K8sClient) ListApps(ctx context.Context) ([]AppInfo, error) {
 // DescribeApp returns one app, with the problem it has
 func (c *K8sClient) DescribeApp(ctx context.Context, name string) (AppInfo, error) {
 	info, _, err := c.describeApp(ctx, name)
+	if err != nil {
+		return AppInfo{}, err
+	}
+	info.Access, err = c.appAccess(ctx, name)
 	return info, err
 }
 

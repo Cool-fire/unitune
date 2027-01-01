@@ -1,6 +1,7 @@
 import { Duration } from 'aws-cdk-lib';
 import { Cluster, HelmChart, KubernetesManifest, Nodegroup } from 'aws-cdk-lib/aws-eks';
 import { Construct } from 'constructs';
+import { AppGuard } from './app-guard';
 
 const KNATIVE_OPERATOR_VERSION = '1.24.2';
 const KNATIVE_SERVING_VERSION = '1.24';
@@ -28,7 +29,8 @@ export interface KnativeProps {
 
 /**
  * Installs Knative Serving, which runs the deployed apps and scales them with traffic,
- * and Kourier, which routes requests from one shared load balancer to the right app.
+ * and Kourier, which routes requests from one shared load balancer to the right app,
+ * if the guard says that they carry its key.
  */
 export class Knative extends Construct {
   constructor(scope: Construct, id: string, props: KnativeProps) {
@@ -66,6 +68,9 @@ export class Knative extends Construct {
       manifest: [{ apiVersion: 'v1', kind: 'Namespace', metadata: { name: 'knative-serving' } }],
     });
 
+    const guard = new AppGuard(this, 'AppGuard', { cluster, namespace: 'knative-serving', placement });
+    guard.node.addDependency(namespace);
+
     // The operator reads this object and installs Knative Serving and Kourier to match it
     const serving = new KubernetesManifest(this, 'Serving', {
       cluster,
@@ -85,6 +90,14 @@ export class Knative extends Construct {
                 // An app that waits for Karpenter to add a machine has not failed
                 'pod-is-always-schedulable': 'true',
               },
+              // Kourier asks the guard about each request, and refuses it if there is no answer.
+              // `unitune deploy` looks for extauthz-host to see that this cluster protects apps.
+              kourier: {
+                'extauthz-host': guard.address,
+                'extauthz-protocol': 'http',
+                // The guard does not need the body, and waiting for more of it would hold up requests that stream
+                'extauthz-max-request-body-bytes': '1',
+              },
               // Lets an app choose its type of GPU and Nydus. Turning these off again would break the apps that use them
               features: {
                 'kubernetes.podspec-nodeselector': 'enabled',
@@ -101,13 +114,19 @@ export class Knative extends Construct {
                 },
               },
             ],
-            workloads: KNATIVE_WORKLOADS.map((name) => ({ name, ...placement })),
+            workloads: KNATIVE_WORKLOADS.map((name) => ({
+              name,
+              ...placement,
+              // Kourier only reads where the guard is when it starts, and a new annotation restarts it.
+              // Without that, an existing cluster would refuse every request after the update.
+              ...(name === 'net-kourier-controller' && { annotations: { 'unitune/extauthz-host': guard.address } }),
+            })),
           },
         },
       ],
     });
 
     // Deletion runs in reverse: the operator must still be running to remove Knative Serving
-    serving.node.addDependency(operatorChart, namespace);
+    serving.node.addDependency(operatorChart, namespace, guard);
   }
 }

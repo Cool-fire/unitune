@@ -53,6 +53,7 @@ type AppParams struct {
 	Port        int
 	Readiness   *corev1.Probe
 	Secrets     []string
+	Public      bool // everyone may use it, without a key
 }
 
 // ValidateAppName checks a name against the rules of Kubernetes
@@ -73,6 +74,12 @@ func RenderAppYAML(params AppParams) (string, error) {
 // so problems show up before a long build instead of after it.
 func (c *K8sClient) PrepareApp(ctx context.Context, out io.Writer, params AppParams) error {
 	if err := c.checkSecrets(ctx, params.Secrets); err != nil {
+		return err
+	}
+	if err := c.checkGuard(ctx); err != nil {
+		return err
+	}
+	if _, err := c.keySecret(ctx, params.Name); err != nil {
 		return err
 	}
 	if err := c.ensureAppAddress(ctx, out); err != nil {
@@ -107,13 +114,9 @@ func (c *K8sClient) ensureNamespace(ctx context.Context, name string) error {
 // shortcut: a replaced load balancer keeps the old address, as DNS also leaves out IPs that are only briefly down.
 // Update it here once something replaces the load balancer.
 func (c *K8sClient) ensureAppAddress(ctx context.Context, out io.Writer) error {
-	servings := c.dynamic.Resource(knativeServingGVR).Namespace(knativeNamespace)
-	serving, err := servings.Get(ctx, knativeNamespace, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return errors.New("this cluster cannot run apps yet: run `unitune configure` to update it")
-	}
+	serving, err := c.knativeServing(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to read the Knative settings: %w", err)
+		return err
 	}
 	if domain, _, _ := unstructured.NestedMap(serving.Object, "spec", "config", "domain"); len(domain) > 0 {
 		return nil
@@ -130,10 +133,22 @@ func (c *K8sClient) ensureAppAddress(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if _, err := servings.Patch(ctx, knativeNamespace, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
+	if _, err := c.dynamic.Resource(knativeServingGVR).Namespace(knativeNamespace).Patch(ctx, knativeNamespace, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
 		return fmt.Errorf("failed to save the address for apps: %w", err)
 	}
 	return nil
+}
+
+// knativeServing returns the settings of Knative
+func (c *K8sClient) knativeServing(ctx context.Context) (*unstructured.Unstructured, error) {
+	serving, err := c.dynamic.Resource(knativeServingGVR).Namespace(knativeNamespace).Get(ctx, knativeNamespace, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, errors.New("this cluster cannot run apps yet: run `unitune configure` to update it")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the Knative settings: %w", err)
+	}
+	return serving, nil
 }
 
 // loadBalancerIP waits until the load balancer has an address and returns one of its IPs
@@ -175,6 +190,8 @@ func (c *K8sClient) loadBalancerIP(ctx context.Context) (string, error) {
 type DeployedApp struct {
 	URL             string
 	PreviousVersion string // name of the Knative revision that served before, or ""
+	Key             string // that requests need, or "" if the app is public
+	KeyIsNew        bool   // this deploy made the key
 }
 
 // DeployApp creates or updates the app and waits until it runs.
@@ -182,6 +199,13 @@ type DeployedApp struct {
 func (c *K8sClient) DeployApp(ctx context.Context, out io.Writer, params AppParams) (DeployedApp, error) {
 	if err := c.checkSecrets(ctx, params.Secrets); err != nil { // they may have changed during the build
 		return DeployedApp{}, err
+	}
+	var deployed DeployedApp
+	if !params.Public { // before the app changes, so that it is never open
+		var err error
+		if deployed.Key, deployed.KeyIsNew, err = c.protectApp(ctx, params.Name); err != nil {
+			return DeployedApp{}, err
+		}
 	}
 	app, err := c.applyApp(ctx, params)
 	if err != nil {
@@ -193,16 +217,22 @@ func (c *K8sClient) DeployApp(ctx context.Context, out io.Writer, params AppPara
 		timeout, hint = gpuAppReadyTimeout, fmt.Sprintf("up to %.0f minutes with a new GPU machine and a large image", gpuAppReadyTimeout.Minutes())
 	}
 	fmt.Fprintf(out, "⏳ Waiting for the app to start (%s)...\n", hint)
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	app, previous, err := c.waitForApp(ctx, out, params, app)
+	app, deployed.PreviousVersion, err = c.waitForApp(waitCtx, out, params, app)
 	if err != nil {
 		c.explainFailure(ctx, out, app)
 		return DeployedApp{}, fmt.Errorf("app %s did not start: %w", params.Name, err)
 	}
 
-	url, _, _ := unstructured.NestedString(app.Object, "status", "url")
-	return DeployedApp{URL: url, PreviousVersion: previous}, nil
+	if params.Public { // only now, as a failed deploy must not open the protected version that still serves
+		if err := c.openApp(ctx, params.Name); err != nil {
+			return DeployedApp{}, fmt.Errorf("app %s runs, but is not public, deploy it again: %w", params.Name, err)
+		}
+	}
+
+	deployed.URL, _, _ = unstructured.NestedString(app.Object, "status", "url")
+	return deployed, nil
 }
 
 func (c *K8sClient) applyApp(ctx context.Context, params AppParams, dryRun ...string) (*unstructured.Unstructured, error) {
