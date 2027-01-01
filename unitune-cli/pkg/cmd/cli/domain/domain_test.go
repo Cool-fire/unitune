@@ -53,9 +53,13 @@ func TestSetDomain(t *testing.T) {
 					if tc.noGuard {
 						guard = ""
 					}
-					fmt.Fprintf(w, `{"apiVersion":"operator.knative.dev/v1beta1","kind":"KnativeServing","spec":{"config":{"kourier":{"extauthz-host":%q}}}}`, guard)
+					fmt.Fprintf(w, `{"apiVersion":"operator.knative.dev/v1beta1","kind":"KnativeServing","spec":{"config":{"domain":{"apps.example.com":""},"kourier":{"extauthz-host":%q}}}}`, guard)
 				case last == "kourier":
 					io.WriteString(w, `{"apiVersion":"v1","kind":"Service","spec":{"type":"ClusterIP"}}`)
+				case strings.HasPrefix(r.URL.Path, "/apis/serving.knative.dev/"):
+					io.WriteString(w, `{"apiVersion":"serving.knative.dev/v1","kind":"ServiceList","items":[{"metadata":{"name":"shop"},"status":{"url":"https://shop.apps.example.com"}}]}`)
+				case last == "pods":
+					io.WriteString(w, `{"apiVersion":"v1","kind":"PodList","items":[]}`)
 				case last == "services" && r.Method == http.MethodGet:
 					io.WriteString(w, `{"apiVersion":"v1","kind":"ServiceList","items":[]}`)
 				default:
@@ -70,9 +74,9 @@ func TestSetDomain(t *testing.T) {
 			cfg := awssdk.Config{Region: "us-east-1", BaseEndpoint: &server.URL, Credentials: awssdk.AnonymousCredentials{}}
 
 			var out strings.Builder
-			err = setDomain(t.Context(), &out, client, cfg, "apps.example.com", func(_ context.Context, domain, loadBalancer string) error {
-				if domain != "apps.example.com" || loadBalancer != "lb.example.net" {
-					t.Errorf("checks %s, %s", domain, loadBalancer)
+			err = setDomain(t.Context(), &out, client, cfg, "apps.example.com", func(_ context.Context, domain string, apps []string, loadBalancer string) error {
+				if domain != "apps.example.com" || !slices.Equal(apps, []string{"shop"}) || loadBalancer != "lb.example.net" {
+					t.Errorf("checks %s, %s, %s", domain, apps, loadBalancer)
 				}
 				return tc.missing
 			})
@@ -90,25 +94,30 @@ func TestCheckDomain(t *testing.T) {
 	defer broken.Close()
 	for name, tc := range map[string]struct {
 		ips    []string // of the domain
+		shop   string   // the IP of an app's own record
 		client *http.Client
 		want   string
 	}{
-		"works":             {[]string{"192.0.2.1"}, server.Client(), ""},
-		"no record":         {nil, server.Client(), "the domain does not lead to the load balancer yet"},
-		"another server":    {[]string{"192.0.2.1", "192.0.2.9"}, server.Client(), "another server, 192.0.2.9"},
-		"cluster is down":   {[]string{"192.0.2.1"}, broken.Client(), "got 503"},
-		"wrong certificate": {[]string{"192.0.2.1"}, &http.Client{Transport: &http.Transport{DialContext: server.Client().Transport.(*http.Transport).DialContext}}, "certificate"},
+		"works":             {[]string{"192.0.2.1"}, "", server.Client(), ""},
+		"app elsewhere":     {[]string{"192.0.2.1"}, "192.0.2.9", server.Client(), "shop.example.com has a DNS record of its own"},
+		"no record":         {nil, "", server.Client(), "the domain does not lead to the load balancer yet"},
+		"another server":    {[]string{"192.0.2.1", "192.0.2.9"}, "", server.Client(), "another server, 192.0.2.9"},
+		"cluster is down":   {[]string{"192.0.2.1"}, "", broken.Client(), "got 503"},
+		"wrong certificate": {[]string{"192.0.2.1"}, "", &http.Client{Transport: &http.Transport{DialContext: server.Client().Transport.(*http.Transport).DialContext}}, "certificate"},
 	} {
 		lookup := func(_ context.Context, host string) ([]string, error) {
 			if host == "lb.example.net" {
 				return []string{"192.0.2.1", "192.0.2.2"}, nil
 			}
-			if tc.ips == nil || host != "0-unitune-check.example.com" {
+			if host == "shop.example.com" && tc.shop != "" {
+				return []string{tc.shop}, nil
+			}
+			if tc.ips == nil || host != "0-unitune-check.example.com" && host != "shop.example.com" {
 				return nil, errors.New("no such host " + host)
 			}
 			return tc.ips, nil
 		}
-		err := checkDomain(t.Context(), lookup, tc.client, "example.com", "lb.example.net")
+		err := checkDomain(t.Context(), lookup, tc.client, "example.com", []string{"shop"}, "lb.example.net")
 		if (tc.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want %q", name, err, tc.want)
 		}

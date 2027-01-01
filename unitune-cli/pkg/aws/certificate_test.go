@@ -7,31 +7,35 @@ import (
 )
 
 func TestDomainCertificate(t *testing.T) {
-	summary := func(name, domain, status, kind string) string {
-		return fmt.Sprintf(`{"CertificateArn":"arn:aws:acm:us-east-1:1:certificate/%s","DomainName":%q,"Status":%q,"Type":%q}`, name, domain, status, kind)
+	const arn = "arn:aws:acm:us-east-1:1:certificate/"
+	summary := func(name, domain, kind string) string {
+		return fmt.Sprintf(`{"CertificateArn":%q,"DomainName":%q,"Type":%q}`, arn+name, domain, kind)
 	}
 	const wildcard = "*.apps.example.com"
 	const record = `"DomainValidationOptions":[{"DomainName":"*.apps.example.com","ResourceRecord":{"Name":"_a.apps.example.com.","Type":"CNAME","Value":"_b.acm-validations.aws."}}]`
+	const pending = `"Status":"PENDING_VALIDATION",` + record
 	for name, tc := range map[string]struct {
-		pages     []string // of the list of certificates
-		details   []string // of the certificate, one per request, "" is not found
+		pages     []string          // of the list of certificates
+		existing  map[string]string // the details of these
+		details   []string          // of the new one, one per request, "" is not found
 		want      string
 		requested bool
 	}{
-		"none": {[]string{summary("other", "*.example.com", "ISSUED", "AMAZON_ISSUED") + "," + summary("own", wildcard, "ISSUED", "IMPORTED")},
-			[]string{"", `"Status":"PENDING_VALIDATION"`, `"Status":"PENDING_VALIDATION",` + record}, "new false _a.apps.example.com. _b.acm-validations.aws. ", true},
-		"waits for the record": {[]string{summary("old", wildcard, "PENDING_VALIDATION", "AMAZON_ISSUED")},
-			[]string{`"Status":"PENDING_VALIDATION",` + record}, "old false _a.apps.example.com. _b.acm-validations.aws. ", false},
-		"issued, on the second page": {[]string{summary("failed", wildcard, "FAILED", "AMAZON_ISSUED"), summary("old", wildcard, "ISSUED", "AMAZON_ISSUED")},
-			[]string{`"Status":"ISSUED",` + record}, "old true", false},
-		"refused before": {[]string{summary("failed", wildcard, "FAILED", "AMAZON_ISSUED")},
-			[]string{`"Status":"FAILED","FailureReason":"CAA_ERROR"`, `"Status":"PENDING_VALIDATION",` + record}, "new false _a.apps.example.com. _b.acm-validations.aws. CAA_ERROR. A CAA record", true},
-		"for more names": {[]string{`{"CertificateArn":"arn","DomainName":"*.apps.example.com","Status":"ISSUED","Type":"AMAZON_ISSUED","SubjectAlternativeNameSummaries":["*.apps.example.com","example.com"]}`},
-			[]string{`"Status":"PENDING_VALIDATION",` + record}, "new false", true},
-		"waits for an email": {[]string{summary("old", wildcard, "PENDING_VALIDATION", "AMAZON_ISSUED")},
-			[]string{`"Status":"PENDING_VALIDATION","DomainValidationOptions":[{"ValidationMethod":"EMAIL"}]`}, "delete it in the AWS console", false},
-		"refused at once": {[]string{""}, []string{`"Status":"FAILED","FailureReason":"DOMAIN_NOT_ALLOWED"`}, "AWS refuses a certificate for *.apps.example.com: DOMAIN_NOT_ALLOWED", true},
-		"no permission":   {nil, nil, "AccessDeniedException", false},
+		"none": {[]string{summary("other", "*.example.com", "AMAZON_ISSUED") + "," + summary("own", wildcard, "IMPORTED")}, nil,
+			[]string{"", `"Status":"PENDING_VALIDATION"`, pending}, "new false _a.apps.example.com. _b.acm-validations.aws. ", true},
+		"waits for the record": {[]string{summary("old", wildcard, "AMAZON_ISSUED")}, map[string]string{"old": pending}, nil,
+			"old false _a.apps.example.com. _b.acm-validations.aws. ", false},
+		"issued, on the second page": {[]string{summary("failed", wildcard, "AMAZON_ISSUED"), summary("old", wildcard, "AMAZON_ISSUED")},
+			map[string]string{"failed": `"Status":"FAILED"`, "old": `"Status":"ISSUED",` + record}, nil, "old true", false},
+		"refused before, then waits": {[]string{summary("old", wildcard, "AMAZON_ISSUED") + "," + summary("failed", wildcard, "AMAZON_ISSUED")},
+			map[string]string{"old": pending, "failed": `"Status":"FAILED"`}, nil, "old false", false},
+		"refused before": {[]string{summary("failed", wildcard, "AMAZON_ISSUED")}, map[string]string{"failed": `"Status":"FAILED","FailureReason":"CAA_ERROR"`},
+			[]string{pending}, "new false _a.apps.example.com. _b.acm-validations.aws. CAA_ERROR. A CAA record", true},
+		"for more names, or by email": {[]string{summary("more", wildcard, "AMAZON_ISSUED") + "," + summary("email", wildcard, "AMAZON_ISSUED")},
+			map[string]string{"more": `"Status":"ISSUED","SubjectAlternativeNames":["*.apps.example.com","example.com"]`,
+				"email": `"Status":"ISSUED","DomainValidationOptions":[{"ValidationMethod":"EMAIL"}]`}, []string{pending}, "new false", true},
+		"refused at once": {[]string{""}, nil, []string{`"Status":"FAILED","FailureReason":"DOMAIN_NOT_ALLOWED"`}, "AWS refuses a certificate for *.apps.example.com: DOMAIN_NOT_ALLOWED", true},
+		"no permission":   {nil, nil, nil, "AccessDeniedException", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -53,7 +57,14 @@ func TestDomainCertificate(t *testing.T) {
 					if requested = true; body != `{"DomainName":"*.apps.example.com","ValidationMethod":"DNS"}` {
 						t.Errorf("requested %s", body)
 					}
-					return 200, `{"CertificateArn":"arn:aws:acm:us-east-1:1:certificate/new"}`
+					return 200, `{"CertificateArn":"` + arn + `new"}`
+				}
+				name := strings.TrimSuffix(body[strings.LastIndex(body, "/")+1:], `"}`)
+				if name != "new" {
+					if tc.existing[name] == "" {
+						t.Errorf("looked at %s", name)
+					}
+					return 200, `{"Certificate":{"CertificateArn":"` + arn + name + `",` + tc.existing[name] + `}}`
 				}
 				detail++
 				if tc.details[detail-1] == "" {
@@ -64,7 +75,7 @@ func TestDomainCertificate(t *testing.T) {
 			certificate, err := DomainCertificate(t.Context(), cfg, "apps.example.com")
 			got := fmt.Sprint(err)
 			if err == nil {
-				got = fmt.Sprintf("%s %v %s %s %s", strings.TrimPrefix(certificate.ARN, "arn:aws:acm:us-east-1:1:certificate/"), certificate.Issued,
+				got = fmt.Sprintf("%s %v %s %s %s", strings.TrimPrefix(certificate.ARN, arn), certificate.Issued,
 					certificate.RecordName, certificate.RecordTarget, certificate.Refused)
 			}
 			if !strings.Contains(got, tc.want) || requested != tc.requested || detail != len(tc.details) {

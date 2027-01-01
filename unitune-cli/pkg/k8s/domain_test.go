@@ -100,12 +100,14 @@ func TestUseDomain(t *testing.T) {
 	for name, tc := range map[string]struct {
 		before  string // the domain
 		stuck   bool   // an app that does not move
+		taken   bool   // another command sets another domain at the same time
 		kept    bool   // AWS does not delete the old load balancer
 		missing string // in the error
 	}{
 		"first domain":      {before: "1.2.3.4.sslip.io"},
 		"another domain":    {before: "old.example.com"},
 		"again":             {before: "apps.example.com"},
+		"taken over":        {before: "old.example.com", taken: true, missing: "another command changed the domain"},
 		"old one is left":   {before: "1.2.3.4.sslip.io", kept: true, missing: "the one for plain HTTP is still there"},
 		"an app stays back": {before: "1.2.3.4.sslip.io", stuck: true, missing: "still at their old address: shop"},
 	} {
@@ -139,6 +141,11 @@ func TestUseDomain(t *testing.T) {
 					if settings("ingress", "kourier", "service-type") != nil || len(loadBalancers(t, client)) != 3 {
 						t.Error("a load balancer goes before all apps have moved")
 					}
+					if tc.taken {
+						current, _ := fakeCluster.Tracker().Get(knativeServingGVR, knativeNamespace, knativeNamespace)
+						unstructured.SetNestedStringMap(current.(*unstructured.Unstructured).Object, map[string]string{"old.example.com": ""}, "spec", "config", "domain")
+						fakeCluster.Tracker().Update(knativeServingGVR, current, knativeNamespace)
+					}
 					url := "http://shop.unitune-apps.1.2.3.4.sslip.io"
 					if !tc.stuck && time.Since(start) > 10*time.Second {
 						url = "https://shop.apps.example.com"
@@ -162,7 +169,11 @@ func TestUseDomain(t *testing.T) {
 				if took := time.Since(start); err == nil && took < 40*time.Second {
 					t.Errorf("done after %s, before the old load balancer is gone", took)
 				}
-				if tc.kept {
+				if tc.taken && len(loadBalancers(t, client)) != 3 {
+					t.Error("deleted a load balancer that the other command needs")
+				}
+				if tc.kept || tc.taken {
+					time.Sleep(time.Minute) // until the goroutine above is done
 					if err == nil || !strings.Contains(err.Error(), tc.missing) {
 						t.Errorf("got %v, want %q", err, tc.missing)
 					}

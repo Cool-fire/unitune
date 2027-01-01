@@ -48,7 +48,7 @@ Until the last step, the old addresses keep working. After it, they and plain HT
 
 // setDomain takes the steps that are possible by now. check is leadsTo.
 func setDomain(ctx context.Context, out io.Writer, client *k8s.K8sClient, cfg awssdk.Config, domain string,
-	check func(ctx context.Context, domain, loadBalancer string) error) error {
+	check func(ctx context.Context, domain string, apps []string, loadBalancer string) error) error {
 	if err := client.CheckGuard(ctx); err != nil {
 		return err
 	}
@@ -73,7 +73,15 @@ func setDomain(ctx context.Context, out io.Writer, client *k8s.K8sClient, cfg aw
 	if err != nil {
 		return err
 	}
-	if missing := check(ctx, domain, loadBalancer); missing != nil {
+	apps, err := client.ListApps(ctx)
+	if err != nil {
+		return err
+	}
+	var names []string
+	for _, app := range apps {
+		names = append(names, app.Settings.Name)
+	}
+	if missing := check(ctx, domain, names, loadBalancer); missing != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -100,28 +108,34 @@ func printRecord(out io.Writer, name, target string) {
 	fmt.Fprintln(out, "Some providers, such as OVHcloud, add your domain to the name by themselves: type the name without it there.")
 }
 
-// leadsTo returns nil if requests to the domain reach the load balancer over HTTPS, else what is missing
-func leadsTo(ctx context.Context, domain, loadBalancer string) error {
-	return checkDomain(ctx, net.DefaultResolver.LookupHost, &http.Client{Timeout: 15 * time.Second}, domain, loadBalancer)
+// leadsTo returns nil if requests to the domain and its apps reach the load balancer over HTTPS, else what is missing
+func leadsTo(ctx context.Context, domain string, apps []string, loadBalancer string) error {
+	return checkDomain(ctx, net.DefaultResolver.LookupHost, &http.Client{Timeout: 15 * time.Second}, domain, apps, loadBalancer)
 }
 
-func checkDomain(ctx context.Context, lookup func(context.Context, string) ([]string, error), client *http.Client, domain, loadBalancer string) error {
+func checkDomain(ctx context.Context, lookup func(context.Context, string) ([]string, error), client *http.Client,
+	domain string, apps []string, loadBalancer string) error {
 	ours, err := lookup(ctx, loadBalancer)
 	if err != nil {
 		return fmt.Errorf("the new load balancer is not in DNS yet (%w)", err)
 	}
-	host := "0-unitune-check." + domain // no app can have this name
-	ips, err := lookup(ctx, host)
-	if err != nil {
-		return fmt.Errorf("the domain does not lead to the load balancer yet (%w)", err)
-	}
-	for _, ip := range ips {
-		if !slices.Contains(ours, ip) {
-			return fmt.Errorf("the domain leads to another server, %s, and not to the load balancer", ip)
+	const probe = "0-unitune-check"                         // no app can have this name
+	for _, name := range append([]string{probe}, apps...) { // an app can have a DNS record of its own, which wins
+		host := name + "." + domain
+		ips, err := lookup(ctx, host)
+		if err != nil {
+			return fmt.Errorf("the domain does not lead to the load balancer yet (%w)", err)
+		}
+		for _, ip := range ips {
+			if !slices.Contains(ours, ip) && name != probe {
+				return fmt.Errorf("%s has a DNS record of its own, which leads to another server, %s: delete that record", host, ip)
+			} else if !slices.Contains(ours, ip) {
+				return fmt.Errorf("the domain leads to another server, %s, and not to the load balancer", ip)
+			}
 		}
 	}
 	// Any answer from Kourier will do: it shows that the certificate fits and that the cluster is behind the load balancer
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+probe+"."+domain, nil)
 	if err != nil {
 		return err
 	}

@@ -35,18 +35,14 @@ func DomainCertificate(ctx context.Context, cfg aws.Config, domain string) (Cert
 		return Certificate{}, fmt.Errorf("failed to look for a certificate for %s: %w", name, err)
 	}
 
-	var arn *string
 	refused := ""
 	if found != nil && found.Status == types.CertificateStatusFailed {
-		failed, err := client.DescribeCertificate(ctx, &acm.DescribeCertificateInput{CertificateArn: found.CertificateArn})
-		if err != nil {
-			return Certificate{}, fmt.Errorf("failed to read why AWS refused the certificate for %s: %w", name, err)
-		}
-		refused = refusal(failed.Certificate)
-	} else if found != nil {
-		arn = found.CertificateArn
+		refused, found = refusal(found), nil
 	}
-	if arn == nil {
+	var arn *string
+	if found != nil {
+		arn = found.CertificateArn
+	} else {
 		requested, err := client.RequestCertificate(ctx, &acm.RequestCertificateInput{DomainName: &name, ValidationMethod: types.ValidationMethodDns})
 		if err != nil {
 			return Certificate{}, fmt.Errorf("failed to request a certificate for %s: %w", name, err)
@@ -71,9 +67,6 @@ func DomainCertificate(ctx context.Context, cfg aws.Config, domain string) (Cert
 				return Certificate{}, fmt.Errorf("AWS refuses a certificate for %s: %s", name, refusal(certificate))
 			}
 			for _, validation := range certificate.DomainValidationOptions {
-				if validation.ValidationMethod == types.ValidationMethodEmail {
-					return Certificate{}, fmt.Errorf("an older request for a certificate for %s waits for proof by email: delete it in the AWS console, under Certificate Manager, then run this command again", name)
-				}
 				if record := validation.ResourceRecord; record != nil {
 					return Certificate{ARN: *arn, RecordName: *record.Name, RecordTarget: *record.Value, Refused: refused}, nil
 				}
@@ -87,9 +80,10 @@ func DomainCertificate(ctx context.Context, cfg aws.Config, domain string) (Cert
 	}
 }
 
-// findCertificate returns the certificate for name that is issued, else the newest, or nil if there is none
-func findCertificate(ctx context.Context, client *acm.Client, name string) (*types.CertificateSummary, error) {
-	var found *types.CertificateSummary
+// findCertificate returns the certificate for only name that is issued, else the newest, or nil if there is none.
+// It leaves out those that need an email, as AWS does not renew them by itself.
+func findCertificate(ctx context.Context, client *acm.Client, name string) (*types.CertificateDetail, error) {
+	var newest *types.CertificateDetail
 	pages := acm.NewListCertificatesPaginator(client, &acm.ListCertificatesInput{
 		CertificateStatuses: []types.CertificateStatus{types.CertificateStatusIssued, types.CertificateStatusPendingValidation, types.CertificateStatusFailed},
 		SortBy:              types.SortByCreatedAt,
@@ -101,16 +95,27 @@ func findCertificate(ctx context.Context, client *acm.Client, name string) (*typ
 			return nil, err
 		}
 		for _, summary := range page.CertificateSummaryList {
-			if aws.ToString(summary.DomainName) != name || summary.Type != types.CertificateTypeAmazonIssued ||
-				len(summary.SubjectAlternativeNameSummaries) > 1 { // one for more names needs more records
+			if aws.ToString(summary.DomainName) != name || summary.Type != types.CertificateTypeAmazonIssued {
 				continue
 			}
-			if found == nil || found.Status != types.CertificateStatusIssued && summary.Status == types.CertificateStatusIssued {
-				found = &summary
+			described, err := client.DescribeCertificate(ctx, &acm.DescribeCertificateInput{CertificateArn: summary.CertificateArn})
+			if err != nil {
+				return nil, err
+			}
+			certificate := described.Certificate
+			proofs := certificate.DomainValidationOptions
+			if len(certificate.SubjectAlternativeNames) > 1 || len(proofs) > 0 && proofs[0].ValidationMethod == types.ValidationMethodEmail {
+				continue
+			}
+			if certificate.Status == types.CertificateStatusIssued {
+				return certificate, nil
+			}
+			if newest == nil {
+				newest = certificate
 			}
 		}
 	}
-	return found, nil
+	return newest, nil
 }
 
 // refusal says why AWS did not issue a certificate

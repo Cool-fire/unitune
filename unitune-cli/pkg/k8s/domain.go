@@ -110,6 +110,13 @@ func (c *K8sClient) UseDomain(ctx context.Context, domain string) error {
 	if err := c.patchServing(ctx, map[string]any{"ingress": map[string]any{"kourier": map[string]any{"service-type": "ClusterIP"}}}); err != nil {
 		return fmt.Errorf("the apps have their new addresses, but the load balancer for plain HTTP is left: run this command again (%w)", err)
 	}
+	// Another `domain set` may have taken over in the meantime, and needs the load balancers that are deleted below
+	if serving, err = c.knativeServing(ctx); err != nil {
+		return err
+	}
+	if now, _, _ := unstructured.NestedMap(serving.Object, "spec", "config", "domain"); len(now) != 1 || now[domain] == nil {
+		return errors.New("another command changed the domain at the same time: run this command again")
+	}
 	services := c.clientset.CoreV1().Services(knativeNamespace)
 	otherDomains := metav1.ListOptions{LabelSelector: domainLabel + "," + domainLabel + "!=" + domain}
 	old, err := services.List(ctx, otherDomains)
