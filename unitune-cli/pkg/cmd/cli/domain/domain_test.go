@@ -54,6 +54,8 @@ func TestSetDomain(t *testing.T) {
 						guard = ""
 					}
 					fmt.Fprintf(w, `{"apiVersion":"operator.knative.dev/v1beta1","kind":"KnativeServing","spec":{"config":{"kourier":{"extauthz-host":%q}}}}`, guard)
+				case last == "kourier":
+					io.WriteString(w, `{"apiVersion":"v1","kind":"Service","spec":{"type":"ClusterIP"}}`)
 				case last == "services" && r.Method == http.MethodGet:
 					io.WriteString(w, `{"apiVersion":"v1","kind":"ServiceList","items":[]}`)
 				default:

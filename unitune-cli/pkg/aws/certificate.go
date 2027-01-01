@@ -71,6 +71,9 @@ func DomainCertificate(ctx context.Context, cfg aws.Config, domain string) (Cert
 				return Certificate{}, fmt.Errorf("AWS refuses a certificate for %s: %s", name, refusal(certificate))
 			}
 			for _, validation := range certificate.DomainValidationOptions {
+				if validation.ValidationMethod == types.ValidationMethodEmail {
+					return Certificate{}, fmt.Errorf("an older request for a certificate for %s waits for proof by email: delete it in the AWS console, under Certificate Manager, then run this command again", name)
+				}
 				if record := validation.ResourceRecord; record != nil {
 					return Certificate{ARN: *arn, RecordName: *record.Name, RecordTarget: *record.Value, Refused: refused}, nil
 				}
@@ -98,7 +101,8 @@ func findCertificate(ctx context.Context, client *acm.Client, name string) (*typ
 			return nil, err
 		}
 		for _, summary := range page.CertificateSummaryList {
-			if aws.ToString(summary.DomainName) != name || summary.Type != types.CertificateTypeAmazonIssued {
+			if aws.ToString(summary.DomainName) != name || summary.Type != types.CertificateTypeAmazonIssued ||
+				len(summary.SubjectAlternativeNameSummaries) > 1 { // one for more names needs more records
 				continue
 			}
 			if found == nil || found.Status != types.CertificateStatusIssued && summary.Status == types.CertificateStatusIssued {

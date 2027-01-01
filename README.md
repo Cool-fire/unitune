@@ -108,6 +108,7 @@ Another provider may want the full name, or a target without the dot.
 - **Another domain:** run the command with the new name. The domain before keeps working until step 3, which then removes it. To stop halfway, run the command with the domain that is in use, which removes the other load balancer.
 - **After `unitune destroy`** the certificate stays. On a new cluster in the same region, run the command again: it only needs the second record, with a new target.
 - **If AWS refuses the certificate,** the command says why. With `CAA_ERROR`, a CAA record of your domain only allows other companies: add one with the tag `issuewild` and the value `amazon.com`.
+- **If one app does not answer** at its new address, look for an own DNS record with its name, such as `my-app.apps`. It wins over the second record, so delete it.
 - **Permissions:** only this command needs `acm:ListCertificates`, `acm:DescribeCertificate` and `acm:RequestCertificate`.
 - **Apps see plain HTTP,** as HTTPS ends at the load balancer. An app that builds links or redirects to itself must be told its `https://` address, or use relative ones.
 - **The domain** can have at most 62 characters. An existing cluster needs `unitune configure` first.

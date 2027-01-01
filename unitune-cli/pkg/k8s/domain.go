@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,9 +20,9 @@ import (
 )
 
 const (
-	domainLabel       = "unitune/domain" // on the load balancers that answer over HTTPS, with their domain
-	maxDomainLength   = 62               // a certificate names at most 64 characters, and it is for *.domain
-	appsSwitchTimeout = 5 * time.Minute  // it takes seconds
+	domainLabel     = "unitune/domain" // on the load balancers that answer over HTTPS, with their domain
+	maxDomainLength = 62               // a certificate names at most 64 characters, and it is for *.domain
+	switchTimeout   = 5 * time.Minute  // for the apps, and for the old load balancers. Each takes seconds
 )
 
 // ValidateDomain checks a domain that apps get their addresses under
@@ -110,14 +111,31 @@ func (c *K8sClient) UseDomain(ctx context.Context, domain string) error {
 		return fmt.Errorf("the apps have their new addresses, but the load balancer for plain HTTP is left: run this command again (%w)", err)
 	}
 	services := c.clientset.CoreV1().Services(knativeNamespace)
-	old, err := services.List(ctx, metav1.ListOptions{LabelSelector: domainLabel + "," + domainLabel + "!=" + domain})
+	otherDomains := metav1.ListOptions{LabelSelector: domainLabel + "," + domainLabel + "!=" + domain}
+	old, err := services.List(ctx, otherDomains)
 	for i := 0; err == nil && i < len(old.Items); i++ {
 		if err = services.Delete(ctx, old.Items[i].Name, metav1.DeleteOptions{}); apierrors.IsNotFound(err) {
 			err = nil
 		}
 	}
+	if err == nil {
+		err = waitUntil(ctx, switchTimeout, func(ctx context.Context) error {
+			kourier, err := services.Get(ctx, "kourier", metav1.GetOptions{})
+			if err != nil {
+				return err
+			}
+			// Kubernetes removes the finalizer once AWS has deleted the load balancer
+			if kourier.Spec.Type == corev1.ServiceTypeLoadBalancer || slices.Contains(kourier.Finalizers, "service.kubernetes.io/load-balancer-cleanup") {
+				return errors.New("the one for plain HTTP is still there")
+			}
+			if old, err = services.List(ctx, otherDomains); err == nil && len(old.Items) > 0 {
+				err = fmt.Errorf("the one for %s is still there", old.Items[0].Labels[domainLabel])
+			}
+			return err
+		})
+	}
 	if err != nil {
-		return fmt.Errorf("the apps have their new addresses, but the load balancer of another domain is left: run this command again (%w)", err)
+		return fmt.Errorf("the apps have their new addresses, but an old load balancer is left: run this command again (%w)", err)
 	}
 	return nil
 }
@@ -135,34 +153,44 @@ func (c *K8sClient) patchServing(ctx context.Context, spec map[string]any) error
 
 // waitForAddresses waits until each app has its address under the domain
 func (c *K8sClient) waitForAddresses(ctx context.Context, domain string) error {
-	ctx, cancel := context.WithTimeout(ctx, appsSwitchTimeout)
+	err := waitUntil(ctx, switchTimeout, func(ctx context.Context) error {
+		apps, err := c.dynamic.Resource(appGVR).Namespace(AppNamespace).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return err
+		}
+		var left []string
+		for _, app := range apps.Items {
+			// A new app has no address yet, and gets the right one
+			url, _, _ := unstructured.NestedString(app.Object, "status", "url")
+			if url != "" && url != "https://"+app.GetName()+"."+domain && app.GetDeletionTimestamp() == nil {
+				left = append(left, app.GetName())
+			}
+		}
+		if len(left) > 0 {
+			return fmt.Errorf("still at their old address: %s", strings.Join(left, ", "))
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("not all apps have their new address, so the old load balancer stays for now: run this command again (%w)", err)
+	}
+	return nil
+}
+
+// waitUntil calls check until it returns nil. Once the time is over, it returns the last error.
+func waitUntil(ctx context.Context, timeout time.Duration, check func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	ticker := time.NewTicker(appCheckInterval)
 	defer ticker.Stop()
-
-	lastErr := errors.New("no answer from the cluster")
 	for {
-		apps, err := c.dynamic.Resource(appGVR).Namespace(AppNamespace).List(ctx, metav1.ListOptions{})
-		if err != nil {
-			lastErr = err
-		} else {
-			var left []string
-			for _, app := range apps.Items {
-				// A new app has no address yet, and gets the right one
-				url, _, _ := unstructured.NestedString(app.Object, "status", "url")
-				if url != "" && url != "https://"+app.GetName()+"."+domain && app.GetDeletionTimestamp() == nil {
-					left = append(left, app.GetName())
-				}
-			}
-			if len(left) == 0 {
-				return nil
-			}
-			lastErr = fmt.Errorf("still at their old address: %s", strings.Join(left, ", "))
+		err := check(ctx)
+		if err == nil {
+			return nil
 		}
-
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("not all apps have their new address, so the old load balancer stays for now: run this command again (%w)", lastErr)
+			return err
 		case <-ticker.C:
 		}
 	}

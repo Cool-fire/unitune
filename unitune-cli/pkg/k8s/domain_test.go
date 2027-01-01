@@ -100,11 +100,13 @@ func TestUseDomain(t *testing.T) {
 	for name, tc := range map[string]struct {
 		before  string // the domain
 		stuck   bool   // an app that does not move
+		kept    bool   // AWS does not delete the old load balancer
 		missing string // in the error
 	}{
 		"first domain":      {before: "1.2.3.4.sslip.io"},
 		"another domain":    {before: "old.example.com"},
 		"again":             {before: "apps.example.com"},
+		"old one is left":   {before: "1.2.3.4.sslip.io", kept: true, missing: "the one for plain HTTP is still there"},
 		"an app stays back": {before: "1.2.3.4.sslip.io", stuck: true, missing: "still at their old address: shop"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -120,7 +122,9 @@ func TestUseDomain(t *testing.T) {
 					}
 					return service
 				}
-				client, _ := newSecretClient([]runtime.Object{service("kourier", ""), service("one", "old.example.com"), service("two", "apps.example.com")}, serving)
+				kourier := service("kourier", "")
+				kourier.Spec.Type, kourier.Finalizers = corev1.ServiceTypeLoadBalancer, []string{"service.kubernetes.io/load-balancer-cleanup"}
+				client, _ := newSecretClient([]runtime.Object{kourier, service("one", "old.example.com"), service("two", "apps.example.com")}, serving)
 				fakeCluster := client.dynamic.(*dynamicfake.FakeDynamicClient)
 				settings := func(fields ...string) any {
 					current, err := fakeCluster.Tracker().Get(knativeServingGVR, knativeNamespace, knativeNamespace) // also works while it answers a request
@@ -145,7 +149,25 @@ func TestUseDomain(t *testing.T) {
 					return true, &unstructured.UnstructuredList{Object: map[string]any{}, Items: []unstructured.Unstructured{app("shop", url), app("new", "")}}, nil
 				})
 
+				go func() { // the operator, then AWS
+					time.Sleep(20 * time.Second)
+					kourier.Spec.Type = corev1.ServiceTypeClusterIP
+					client.clientset.CoreV1().Services(knativeNamespace).Update(t.Context(), kourier, metav1.UpdateOptions{})
+					if time.Sleep(20 * time.Second); !tc.kept {
+						kourier.Finalizers = nil
+						client.clientset.CoreV1().Services(knativeNamespace).Update(t.Context(), kourier, metav1.UpdateOptions{})
+					}
+				}()
 				err := client.UseDomain(t.Context(), "apps.example.com")
+				if took := time.Since(start); err == nil && took < 40*time.Second {
+					t.Errorf("done after %s, before the old load balancer is gone", took)
+				}
+				if tc.kept {
+					if err == nil || !strings.Contains(err.Error(), tc.missing) {
+						t.Errorf("got %v, want %q", err, tc.missing)
+					}
+					return
+				}
 				if tc.missing != "" {
 					if err == nil || !strings.Contains(err.Error(), tc.missing) || settings("ingress", "kourier", "service-type") != nil || len(loadBalancers(t, client)) != 3 {
 						t.Errorf("got %v, want %q and no load balancer gone", err, tc.missing)

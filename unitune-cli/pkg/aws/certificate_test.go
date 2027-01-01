@@ -26,6 +26,10 @@ func TestDomainCertificate(t *testing.T) {
 			[]string{`"Status":"ISSUED",` + record}, "old true", false},
 		"refused before": {[]string{summary("failed", wildcard, "FAILED", "AMAZON_ISSUED")},
 			[]string{`"Status":"FAILED","FailureReason":"CAA_ERROR"`, `"Status":"PENDING_VALIDATION",` + record}, "new false _a.apps.example.com. _b.acm-validations.aws. CAA_ERROR. A CAA record", true},
+		"for more names": {[]string{`{"CertificateArn":"arn","DomainName":"*.apps.example.com","Status":"ISSUED","Type":"AMAZON_ISSUED","SubjectAlternativeNameSummaries":["*.apps.example.com","example.com"]}`},
+			[]string{`"Status":"PENDING_VALIDATION",` + record}, "new false", true},
+		"waits for an email": {[]string{summary("old", wildcard, "PENDING_VALIDATION", "AMAZON_ISSUED")},
+			[]string{`"Status":"PENDING_VALIDATION","DomainValidationOptions":[{"ValidationMethod":"EMAIL"}]`}, "delete it in the AWS console", false},
 		"refused at once": {[]string{""}, []string{`"Status":"FAILED","FailureReason":"DOMAIN_NOT_ALLOWED"`}, "AWS refuses a certificate for *.apps.example.com: DOMAIN_NOT_ALLOWED", true},
 		"no permission":   {nil, nil, "AccessDeniedException", false},
 	} {

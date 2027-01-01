@@ -85,7 +85,7 @@ func setDomain(ctx context.Context, out io.Writer, client *k8s.K8sClient, cfg aw
 	}
 
 	fmt.Fprintln(out, "✅ Step 2 of 3: the domain leads to the load balancer")
-	fmt.Fprintln(out, "🔀 Moving the apps to their new addresses...")
+	fmt.Fprintln(out, "🔀 Moving the apps to their new addresses, then removing the old load balancer...")
 	if err := client.UseDomain(ctx, domain); err != nil {
 		return err
 	}
