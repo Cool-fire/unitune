@@ -39,9 +39,14 @@ func TestWaitForURL(t *testing.T) {
 }
 
 func TestWaitForURLNoticesAnOpenApp(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests++; requests > 2 { // a later problem must not hide it
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
 	defer server.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	if err := waitForURL(ctx, server.URL, "ut_key"); !errors.Is(err, errOpen) {
 		t.Errorf("got %v, want %v", err, errOpen)

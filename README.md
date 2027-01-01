@@ -68,7 +68,7 @@ unitune deploy --public                    # no key needed
 - **There is no HTTPS yet,** so the key travels unencrypted. It stops strangers, not someone who can read your traffic.
 - **`--public`** belongs in every deploy of a public app, or in its config file. A deploy without it protects the app again.
 - **Websites** need `--public`, as a browser does not send the key. So do apps that use the `Authorization` header for their own login.
-- **Apps that call each other** need the key too, also inside the cluster.
+- **Apps that call each other** need the key too. But the check is at the entrance of the cluster, so code that runs inside can get around it.
 - **Existing cluster:** run `unitune configure` again. From then on, each app from before refuses all requests until you
   deploy it again or run `unitune deployment key my-app --new`.
 - **Anyone with admin access** to the cluster can read the keys.

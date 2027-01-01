@@ -221,7 +221,8 @@ func waitForURL(ctx context.Context, url, key string) error {
 		if err == nil {
 			return nil
 		}
-		if lastErr == nil || ctx.Err() == nil { // running out of time says less than the error before it
+		// Running out of time says less than the error before it, and nothing matters more than an open app
+		if lastErr == nil || ctx.Err() == nil && !errors.Is(lastErr, errOpen) {
 			lastErr = err
 		}
 		select {

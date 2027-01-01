@@ -283,3 +283,30 @@ func TestSaveKeyAtTheSameTime(t *testing.T) {
 		t.Errorf("got %q, new %v, %v; want the key of the other command", key, isNew, err)
 	}
 }
+
+// An older deploy with --public must not open an app that a newer deploy has changed
+func TestOlderPublicDeployDoesNotOpenApp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, _ := newSecretClient([]runtime.Object{keySecretOf("true", map[string][]byte{"key": []byte("ut_old")})})
+		fakeApps := client.dynamic.(*dynamicfake.FakeDynamicClient)
+		fakeApps.PrependReactor("patch", "services", func(ktesting.Action) (bool, runtime.Object, error) {
+			return true, appStatus(2, "True", "", "app-2"), nil
+		})
+		checks := 0
+		fakeApps.PrependReactor("get", "services", func(ktesting.Action) (bool, runtime.Object, error) {
+			app := appStatus(2, "True", "", "app-2")
+			if checks++; checks > 1 {
+				app.SetGeneration(3)
+			}
+			return true, app, nil
+		})
+		params := testApp
+		params.Public = true
+		if _, err := client.DeployApp(t.Context(), io.Discard, params); err == nil || !strings.Contains(err.Error(), "newer deploy") {
+			t.Errorf("got error %v", err)
+		}
+		if _, open := access(t, client, "true"); open {
+			t.Error("the app is open")
+		}
+	})
+}

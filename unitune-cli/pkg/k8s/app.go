@@ -220,6 +220,7 @@ func (c *K8sClient) DeployApp(ctx context.Context, out io.Writer, params AppPara
 	if params.GPUs > 0 {
 		timeout, hint = gpuAppReadyTimeout, fmt.Sprintf("up to %.0f minutes with a new GPU machine and a large image", gpuAppReadyTimeout.Minutes())
 	}
+	generation := app.GetGeneration()
 	fmt.Fprintf(out, "⏳ Waiting for the app to start (%s)...\n", hint)
 	waitCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -230,8 +231,15 @@ func (c *K8sClient) DeployApp(ctx context.Context, out io.Writer, params AppPara
 	}
 
 	if params.Public { // only now, as a failed deploy must not open the protected version that still serves
-		if err := c.openApp(ctx, params.Name); err != nil {
-			return DeployedApp{}, fmt.Errorf("app %s runs, but is not public, deploy it again: %w", params.Name, err)
+		current, err := c.dynamic.Resource(appGVR).Namespace(params.Namespace).Get(ctx, params.Name, metav1.GetOptions{})
+		if err == nil && current.GetGeneration() != generation { // that one decides who can use the app
+			err = errors.New("it was replaced by a newer deploy or change")
+		}
+		if err == nil {
+			err = c.openApp(ctx, params.Name)
+		}
+		if err != nil {
+			return DeployedApp{}, fmt.Errorf("app %s runs, but this deploy did not make it public: %w", params.Name, err)
 		}
 	} else if err := protect(); err != nil { // again, as an older deploy with --public may have just opened it
 		return DeployedApp{}, err
