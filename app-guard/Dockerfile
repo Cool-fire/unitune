@@ -1,5 +1,5 @@
-# After a change here, give the image a new version in unitune-infra/lib/constructs/k8s/app-guard.ts
-# and start the workflow "Publish images" by hand, before anyone runs `unitune configure` with it.
+# After a change here, give the image a new tag in unitune-infra/lib/constructs/k8s/app-guard.ts, start the workflow
+# "Publish images" by hand, then put the digest of the new image behind the tag. An old digest keeps the old image.
 FROM golang:1.27-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS build
 WORKDIR /src
 COPY go.mod go.sum ./

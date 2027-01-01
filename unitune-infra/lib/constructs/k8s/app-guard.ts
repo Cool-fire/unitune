@@ -3,7 +3,7 @@ import { Cluster, KubernetesManifest, KubernetesObjectValue } from 'aws-cdk-lib/
 import { Construct } from 'constructs';
 
 // Made from the folder app-guard
-const IMAGE = 'ghcr.io/cool-fire/app-guard:v1';
+const IMAGE = 'ghcr.io/cool-fire/app-guard:v1@sha256:0fec732880cc2bb63db08abb3919fe1f3f1fab7708c8c2947d1da62cb2328450';
 
 // The CLI runs the apps here, and keeps their keys and the other secrets here
 const APP_NAMESPACE = 'unitune-apps';
