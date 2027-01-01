@@ -65,7 +65,7 @@ unitune deploy --public                    # no key needed
 ```
 
 - **OpenAI-style clients** send this header by themselves: give them the key as their API key.
-- **There is no HTTPS yet,** so the key travels unencrypted. It stops strangers, not someone who can read your traffic.
+- **Without [your own domain](#your-own-domain-with-https)** there is no HTTPS, so the key travels unencrypted. It stops strangers, not someone who can read your traffic.
 - **`--public`** belongs in every deploy of a public app, or in its config file. A deploy without it protects the app again.
 - **Websites** need `--public`, as a browser does not send the key. So do apps that use the `Authorization` header for their own login.
 - **Apps that call each other** need the key too. But the check is at the entrance of the cluster, so code that runs inside can get around it.
@@ -74,6 +74,43 @@ unitune deploy --public                    # no key needed
 - **Anyone with admin access** to the cluster can read the keys.
 - **The check** runs in the cluster, as the image `ghcr.io/cool-fire/app-guard` from the folder [`app-guard`](app-guard). It must be public.
   If the check does not run, all requests are refused.
+
+### Your own domain, with HTTPS
+
+Give all apps addresses such as `https://my-app.apps.example.com`. You need a domain and access to its DNS records.
+Choose a part of it that nothing else uses, such as `apps.example.com`, and run the same command after each step:
+
+```bash
+unitune domain set apps.example.com
+```
+
+1. It requests a free certificate from AWS, and prints a DNS record that proves that the domain is yours. Add it at your DNS provider.
+2. Once AWS has seen that record, it creates a load balancer that only answers over HTTPS, and prints the second record. Add it too.
+3. Once that record works, it moves all apps to their new addresses and removes the old load balancer.
+
+AWS can need half an hour to see the first record, sometimes longer. Until step 3, the old addresses keep working. During it, apps do not answer for a few seconds.
+
+Both records are of the type `CNAME`. At OVHcloud, open Web Cloud > Domains & DNS > your domain > DNS zone > Create a record:
+
+| | Subdomain | Target |
+|---|---|---|
+| Printed | `_a1b2.apps.example.com` | `_c3d4.acm-validations.aws.` |
+| What you enter for the domain `example.com` | `_a1b2.apps` | the same |
+| The second record | `*.apps` | `....elb.us-east-1.amazonaws.com.` |
+
+Before you click Add, check the preview: your domain must appear once in the name, and the target must end with one dot.
+Another provider may want the full name, or a target without the dot.
+
+- **After step 3** the old addresses and plain HTTP no longer work, so change the programs that use them soon: AWS can give the old address to someone else, who would then get their keys.
+  Keys that were used before may have been read: replace them with `unitune deployment key my-app --new`.
+- **Cost:** the certificate is free, and the new load balancer costs as much as the old one. Until step 3 you pay for both, about $0.05 an hour extra in `us-east-1`.
+- **Keep both records.** AWS renews the certificate by itself, and needs the first record for that.
+- **Another domain:** run the command with the new name. The domain before keeps working until step 3, which then removes it. To stop halfway, run the command with the domain that is in use, which removes the other load balancer.
+- **After `unitune destroy`** the certificate stays. On a new cluster in the same region, run the command again: it only needs the second record, with a new target.
+- **If AWS refuses the certificate,** the command says why. With `CAA_ERROR`, a CAA record of your domain only allows other companies: add one with the tag `issuewild` and the value `amazon.com`.
+- **Permissions:** only this command needs `acm:ListCertificates`, `acm:DescribeCertificate` and `acm:RequestCertificate`.
+- **Apps see plain HTTP,** as HTTPS ends at the load balancer. An app that builds links or redirects to itself must be told its `https://` address, or use relative ones.
+- **The domain** can have at most 62 characters. An existing cluster needs `unitune configure` first.
 
 ### Secrets
 
@@ -136,14 +173,14 @@ my-site   Idle                    0       -     http://my-site.unitune-apps.1.2.
 
 ### Good to know
 
-- Apps are only reachable over plain HTTP. Anyone with the URL can use an app that is deployed with `--public`.
+- Apps are only reachable over plain HTTP until you set up [your own domain](#your-own-domain-with-https). Anyone with the URL can use an app that is deployed with `--public`.
 - An idle app stops. The next request waits while it starts, which can take a minute or two if it needs a new machine. `--min-scale 1` avoids that, but keeps a machine running.
 - A request can take at most 5 minutes.
 - If a new version fails to start, the previous one keeps serving.
 - After a successful deploy, the app's old images are deleted, except the one that served before. That needs the AWS permission
   `ecr:BatchDeleteImage`; without it, the deploy only prints a warning.
 - Files an app saves are lost when its copy stops.
-- The URLs rely on [sslip.io](https://sslip.io), a public DNS service.
+- Without your own domain, the URLs rely on [sslip.io](https://sslip.io), a public DNS service.
 - The load balancer that all apps share costs money even without apps.
 
 ## GPU machines

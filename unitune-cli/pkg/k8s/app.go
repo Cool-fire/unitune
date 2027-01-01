@@ -2,7 +2,6 @@ package k8s
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +15,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
 )
@@ -76,7 +74,7 @@ func (c *K8sClient) PrepareApp(ctx context.Context, out io.Writer, params AppPar
 	if err := c.checkSecrets(ctx, params.Secrets); err != nil {
 		return err
 	}
-	if err := c.checkGuard(ctx); err != nil {
+	if err := c.CheckGuard(ctx); err != nil {
 		return err
 	}
 	if _, err := c.keySecret(ctx, params.Name); err != nil {
@@ -112,7 +110,7 @@ func (c *K8sClient) ensureNamespace(ctx context.Context, name string) error {
 // ensureAppAddress gives apps public addresses under the load balancer's IP, unless that is already set up.
 // sslip.io is a public DNS service that turns "anything.1.2.3.4.sslip.io" into 1.2.3.4.
 // shortcut: a replaced load balancer keeps the old address, as DNS also leaves out IPs that are only briefly down.
-// Update it here once something replaces the load balancer.
+// Update it here once something replaces the load balancer. `unitune domain set` replaces the address as well.
 func (c *K8sClient) ensureAppAddress(ctx context.Context, out io.Writer) error {
 	serving, err := c.knativeServing(ctx)
 	if err != nil {
@@ -127,13 +125,7 @@ func (c *K8sClient) ensureAppAddress(ctx context.Context, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	patch, err := json.Marshal(map[string]any{"spec": map[string]any{"config": map[string]any{
-		"domain": map[string]string{ip + ".sslip.io": ""},
-	}}})
-	if err != nil {
-		return err
-	}
-	if _, err := c.dynamic.Resource(knativeServingGVR).Namespace(knativeNamespace).Patch(ctx, knativeNamespace, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: fieldManager}); err != nil {
+	if err := c.patchServing(ctx, map[string]any{"config": map[string]any{"domain": map[string]any{ip + ".sslip.io": ""}}}); err != nil {
 		return fmt.Errorf("failed to save the address for apps: %w", err)
 	}
 	return nil
@@ -153,6 +145,23 @@ func (c *K8sClient) knativeServing(ctx context.Context) (*unstructured.Unstructu
 
 // loadBalancerIP waits until the load balancer has an address and returns one of its IPs
 func (c *K8sClient) loadBalancerIP(ctx context.Context) (string, error) {
+	return c.waitForLoadBalancer(ctx, "kourier", func(ctx context.Context, address corev1.LoadBalancerIngress) (string, error) {
+		if address.IP != "" {
+			return address.IP, nil
+		}
+		// AWS gives a name instead. Its IPs stay the same for as long as the load balancer exists.
+		ips, err := net.DefaultResolver.LookupHost(ctx, address.Hostname)
+		ips = slices.DeleteFunc(ips, func(ip string) bool { return net.ParseIP(ip).To4() == nil })
+		if len(ips) > 0 {
+			return ips[0], nil
+		}
+		return "", err
+	})
+}
+
+// waitForLoadBalancer waits until the load balancer of a Service has an address, from which read gets the result.
+// It waits on while that is "".
+func (c *K8sClient) waitForLoadBalancer(ctx context.Context, name string, read func(context.Context, corev1.LoadBalancerIngress) (string, error)) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, addressTimeout)
 	defer cancel()
 	ticker := time.NewTicker(appCheckInterval)
@@ -160,22 +169,17 @@ func (c *K8sClient) loadBalancerIP(ctx context.Context) (string, error) {
 
 	lastErr := errors.New("it has no address yet")
 	for {
-		service, err := c.clientset.CoreV1().Services(knativeNamespace).Get(ctx, "kourier", metav1.GetOptions{})
+		service, err := c.clientset.CoreV1().Services(knativeNamespace).Get(ctx, name, metav1.GetOptions{})
+		if err == nil && len(service.Status.LoadBalancer.Ingress) > 0 {
+			var address string
+			if address, err = read(ctx, service.Status.LoadBalancer.Ingress[0]); address != "" {
+				return address, nil
+			}
+		} else if err == nil {
+			err = c.loadBalancerProblem(ctx, name)
+		}
 		if err != nil {
 			lastErr = err
-		} else if ingress := service.Status.LoadBalancer.Ingress; len(ingress) > 0 {
-			if ingress[0].IP != "" {
-				return ingress[0].IP, nil
-			}
-			// AWS gives a name instead. Its IPs stay the same for as long as the load balancer exists.
-			ips, err := net.DefaultResolver.LookupHost(ctx, ingress[0].Hostname)
-			ips = slices.DeleteFunc(ips, func(ip string) bool { return net.ParseIP(ip).To4() == nil })
-			if len(ips) > 0 {
-				return ips[0], nil
-			}
-			if err != nil {
-				lastErr = err
-			}
 		}
 
 		select {
@@ -184,6 +188,25 @@ func (c *K8sClient) loadBalancerIP(ctx context.Context) (string, error) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// loadBalancerProblem returns why AWS could not create the load balancer of a Service, or nil if that is not known
+func (c *K8sClient) loadBalancerProblem(ctx context.Context, name string) error {
+	const reason = "SyncLoadBalancerFailed"
+	events, err := c.clientset.CoreV1().Events(knativeNamespace).List(ctx, metav1.ListOptions{FieldSelector: "reason=" + reason})
+	if err != nil {
+		return nil
+	}
+	var newest corev1.Event
+	for _, event := range events.Items {
+		if event.Reason == reason && event.InvolvedObject.Name == name && !event.LastTimestamp.Time.Before(newest.LastTimestamp.Time) {
+			newest = event
+		}
+	}
+	if newest.Message == "" {
+		return nil
+	}
+	return errors.New(newest.Message)
 }
 
 // DeployedApp describes an app that runs

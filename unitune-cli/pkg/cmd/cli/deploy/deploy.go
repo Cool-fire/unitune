@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -165,14 +166,22 @@ func startApp(ctx context.Context, client *k8s.K8sClient, cfg awssdk.Config, app
 
 // printAccess says who can use the app, and shows the key if this deploy made it
 func printAccess(out io.Writer, name string, deployed k8s.DeployedApp) {
+	https := strings.HasPrefix(deployed.URL, "https://")
 	if deployed.Key == "" {
-		fmt.Fprintln(out, "   Anyone with this URL can use the app, over plain HTTP.")
+		if https {
+			fmt.Fprintln(out, "   Anyone with this URL can use the app.")
+		} else {
+			fmt.Fprintln(out, "   Anyone with this URL can use the app, over plain HTTP. For HTTPS, see `unitune domain set --help`.")
+		}
 		return
 	}
 	if deployed.KeyIsNew {
 		fmt.Fprintf(out, "🔑 Key: %s   (show it again: unitune deployment key %s)\n", deployed.Key, name)
 	}
-	fmt.Fprintln(out, "   The app only answers requests with its key. Until there is HTTPS, others can read the key on its way.")
+	fmt.Fprintln(out, "   The app only answers requests with its key.")
+	if !https {
+		fmt.Fprintln(out, "   Others can read the key on its way until there is HTTPS: see `unitune domain set --help`.")
+	}
 	fmt.Fprintf(out, "   Try it: curl -H \"Authorization: Bearer $(unitune deployment key %s)\" %s\n", name, deployed.URL)
 }
 
@@ -212,14 +221,13 @@ func waitForURL(ctx context.Context, url, key string) error {
 	}
 	var lastErr error
 	for {
-		err := requestURL(ctx, client, url, key)
-		if err == nil && key != "" {
+		err := requestURL(ctx, client, url, "")
+		if key != "" && err == nil {
 			// The settings of the cluster can say that it checks keys before it really does
-			if err = requestURL(ctx, client, url, ""); err == nil {
-				err = errOpen
-			} else if errors.Is(err, errRefused) {
-				err = nil
-			}
+			err = errOpen
+		} else if key != "" && errors.Is(err, errRefused) {
+			// Only now, as this answer is from our cluster. DNS can lead to another server, which must not get the key.
+			err = requestURL(ctx, client, url, key)
 		}
 		if err == nil {
 			return nil

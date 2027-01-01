@@ -24,8 +24,8 @@ const (
 	publicField   = "public"
 )
 
-// checkGuard returns an error if this cluster does not check keys, so that anyone could use its apps
-func (c *K8sClient) checkGuard(ctx context.Context) error {
+// CheckGuard returns an error if this cluster does not check keys, so that anyone could use its apps
+func (c *K8sClient) CheckGuard(ctx context.Context) error {
 	serving, err := c.knativeServing(ctx)
 	if err != nil {
 		return err
@@ -115,7 +115,7 @@ func (c *K8sClient) AppKey(ctx context.Context, app string, replace bool) (strin
 	if _, _, err := c.getApp(ctx, app); err != nil {
 		return "", err
 	}
-	if err := c.checkGuard(ctx); err != nil {
+	if err := c.CheckGuard(ctx); err != nil {
 		return "", err
 	}
 	secret, err := c.keySecret(ctx, app)
@@ -135,7 +135,7 @@ func (c *K8sClient) AppKey(ctx context.Context, app string, replace bool) (strin
 
 // appAccess says in a few words who can use the app
 func (c *K8sClient) appAccess(ctx context.Context, app string) (string, error) {
-	if err := c.checkGuard(ctx); errors.Is(err, errNoGuard) {
+	if err := c.CheckGuard(ctx); errors.Is(err, errNoGuard) {
 		return "public, as this cluster does not check keys yet (run `unitune configure`, then deploy the app again)", nil
 	} else if err != nil {
 		return "", err
