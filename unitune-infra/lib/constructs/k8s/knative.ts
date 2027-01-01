@@ -61,7 +61,7 @@ export class Knative extends Construct {
       },
     });
 
-    // Deleting a namespace waits for everything in it, including Kourier's load balancer.
+    // Deleting a namespace waits for everything in it, including Kourier's load balancer and that of `unitune domain set`.
     // A load balancer that outlives the cluster would block the deletion of the VPC.
     const namespace = new KubernetesManifest(this, 'Namespace', {
       cluster,

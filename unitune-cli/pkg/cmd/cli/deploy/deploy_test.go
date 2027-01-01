@@ -24,7 +24,7 @@ func TestWaitForURL(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		if r.Header.Get("Authorization") != "Bearer ut_key" || requests == 2 { // the checker learns of the key a moment later
+		if r.Header.Get("Authorization") != "Bearer ut_key" || requests == 3 { // the checker learns of the key a moment later
 			w.Header().Set("WWW-Authenticate", `Bearer realm="unitune"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -33,8 +33,29 @@ func TestWaitForURL(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := waitForURL(t.Context(), server.URL, "ut_key"); err != nil || requests != 4 { // the last one without the key
-		t.Errorf("got %v after %d requests, want an answer after 4", err, requests)
+	if err := waitForURL(t.Context(), server.URL, "ut_key"); err != nil || requests != 5 {
+		t.Errorf("got %v after %d requests, want an answer after 5", err, requests)
+	}
+}
+
+func TestWaitForURLKeepsTheKeyFromOtherServers(t *testing.T) {
+	for name, answer := range map[string]http.HandlerFunc{
+		"a website":            func(w http.ResponseWriter, r *http.Request) {},
+		"another server's 401": func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusUnauthorized) },
+		"broken":               func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusBadGateway) },
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "" {
+				t.Errorf("%s got the key", name)
+			}
+			answer(w, r)
+		}))
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		if err := waitForURL(ctx, server.URL, "ut_key"); err == nil {
+			t.Errorf("%s passes for the app", name)
+		}
+		cancel()
+		server.Close()
 	}
 }
 
@@ -67,18 +88,22 @@ func TestWaitForURLAcceptsTheAppsOwn401(t *testing.T) {
 }
 
 func TestPrintAccess(t *testing.T) {
+	const http, https = "http://shop.1.2.3.4.sslip.io", "https://shop.apps.example.com"
 	for name, tc := range map[string]struct {
 		deployed k8s.DeployedApp
 		showsKey bool
 		want     string
+		warns    bool // that there is no HTTPS
 	}{
-		"new key": {k8s.DeployedApp{Key: "ut_key", KeyIsNew: true}, true, "unitune deployment key shop"},
-		"old key": {k8s.DeployedApp{Key: "ut_key"}, false, "unitune deployment key shop"},
-		"public":  {k8s.DeployedApp{}, false, "Anyone with this URL"},
+		"new key":       {k8s.DeployedApp{URL: http, Key: "ut_key", KeyIsNew: true}, true, "unitune deployment key shop", true},
+		"old key":       {k8s.DeployedApp{URL: http, Key: "ut_key"}, false, "unitune deployment key shop", true},
+		"public":        {k8s.DeployedApp{URL: http}, false, "Anyone with this URL", true},
+		"key, HTTPS":    {k8s.DeployedApp{URL: https, Key: "ut_key"}, false, "unitune deployment key shop", false},
+		"public, HTTPS": {k8s.DeployedApp{URL: https}, false, "Anyone with this URL", false},
 	} {
 		var out strings.Builder
 		printAccess(&out, "shop", tc.deployed)
-		if strings.Contains(out.String(), "ut_key") != tc.showsKey || !strings.Contains(out.String(), tc.want) {
+		if strings.Contains(out.String(), "ut_key") != tc.showsKey || !strings.Contains(out.String(), tc.want) || strings.Contains(out.String(), "unitune domain set") != tc.warns {
 			t.Errorf("%s: got %s", name, out.String())
 		}
 	}

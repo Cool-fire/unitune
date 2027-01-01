@@ -175,7 +175,7 @@ func newKeyCommand() *cobra.Command {
 
 Only the key goes to standard output, so it can be used in a script.`,
 		Example: `  KEY=$(unitune deployment key my-app)
-  curl -H "Authorization: Bearer $KEY" http://...`,
+  curl -H "Authorization: Bearer $KEY" https://my-app.apps.example.com`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(c *cobra.Command, args []string) error {
 			if err := k8s.ValidateAppName(args[0]); err != nil {
