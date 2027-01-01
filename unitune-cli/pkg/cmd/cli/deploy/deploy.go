@@ -143,6 +143,9 @@ func startApp(ctx context.Context, client *k8s.K8sClient, cfg awssdk.Config, app
 			return fmt.Errorf("app %s runs, but %w: run `unitune configure`, then deploy it again", app.Name, err)
 		}
 		fmt.Printf("⚠️  The app is running, but its URL does not answer yet (%v). Try it again in a few minutes.\n", err)
+		if deployed.Key != "" {
+			fmt.Println("   So it is not checked yet that the app refuses requests without its key.")
+		}
 	}
 	fmt.Printf("✅ App deployed: %s\n", deployed.URL)
 	printAccess(os.Stdout, app.Name, deployed)

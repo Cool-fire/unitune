@@ -231,6 +231,7 @@ func (c *K8sClient) DeployApp(ctx context.Context, out io.Writer, params AppPara
 	}
 
 	if params.Public { // only now, as a failed deploy must not open the protected version that still serves
+		// shortcut: a newer deploy that runs completely between this check and openApp stays open, lock the app if that matters
 		current, err := c.dynamic.Resource(appGVR).Namespace(params.Namespace).Get(ctx, params.Name, metav1.GetOptions{})
 		if err == nil && current.GetGeneration() != generation { // that one decides who can use the app
 			err = errors.New("it was replaced by a newer deploy or change")
