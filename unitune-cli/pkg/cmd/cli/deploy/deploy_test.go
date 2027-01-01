@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -32,8 +33,18 @@ func TestWaitForURL(t *testing.T) {
 	}))
 	defer server.Close()
 
-	if err := waitForURL(t.Context(), server.URL, "ut_key"); err != nil || requests != 3 {
-		t.Errorf("got %v after %d requests, want an answer after 3", err, requests)
+	if err := waitForURL(t.Context(), server.URL, "ut_key"); err != nil || requests != 4 { // the last one without the key
+		t.Errorf("got %v after %d requests, want an answer after 4", err, requests)
+	}
+}
+
+func TestWaitForURLNoticesAnOpenApp(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := waitForURL(ctx, server.URL, "ut_key"); !errors.Is(err, errOpen) {
+		t.Errorf("got %v, want %v", err, errOpen)
 	}
 }
 
@@ -106,6 +117,9 @@ func TestStartAppDeletesOldImages(t *testing.T) {
 						return
 					}
 					io.WriteString(w, `{}`)
+				case r.URL.Path == "/" && r.Header.Get("Authorization") == "": // the app itself, without its key
+					w.Header().Set("WWW-Authenticate", `Bearer realm="unitune"`)
+					w.WriteHeader(http.StatusUnauthorized)
 				case strings.HasSuffix(r.URL.Path, "/secrets/app-key-app"):
 					io.WriteString(w, `{"metadata":{"name":"app-key-app","labels":{"unitune/app-key":"app"}},"data":{"key":"dXQ="}}`)
 				case r.Method == http.MethodPatch:

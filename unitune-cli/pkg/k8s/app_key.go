@@ -152,10 +152,15 @@ func (c *K8sClient) appAccess(ctx context.Context, app string) (string, error) {
 	return "key", nil
 }
 
-// DeleteKey deletes the key of a deleted app, unless an app with this name is back
-func (c *K8sClient) DeleteKey(ctx context.Context, app string) error {
-	if _, err := c.dynamic.Resource(appGVR).Namespace(AppNamespace).Get(ctx, app, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+// DeleteKey deletes the key of a deleted app, unless a new app has its name by now
+func (c *K8sClient) DeleteKey(ctx context.Context, d AppDeletion) error {
+	app := d.App.Settings.Name
+	current, err := c.dynamic.Resource(appGVR).Namespace(AppNamespace).Get(ctx, app, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
 		return err
+	}
+	if err == nil && current.GetUID() != d.uid { // the same one is still being deleted
+		return nil
 	}
 	secret, err := c.keySecret(ctx, app)
 	if secret == nil {

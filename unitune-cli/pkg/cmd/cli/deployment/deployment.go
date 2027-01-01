@@ -266,7 +266,7 @@ func deleteApp(ctx context.Context, client *k8s.K8sClient, cfg awssdk.Config, re
 	if err := client.DeleteApp(ctx, d); err != nil {
 		return err
 	}
-	if err := client.DeleteKey(ctx, name); err != nil {
+	if err := client.DeleteKey(ctx, d); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: the key is left, and a new app with this name would get it again: %v\n", err)
 	}
 	fmt.Printf("🗑️  App %s is deleted. Waiting until its copies have stopped (up to 6 minutes)...\n", name)

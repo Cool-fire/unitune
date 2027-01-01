@@ -201,9 +201,13 @@ func (c *K8sClient) DeployApp(ctx context.Context, out io.Writer, params AppPara
 		return DeployedApp{}, err
 	}
 	var deployed DeployedApp
+	protect := func() error {
+		key, isNew, err := c.protectApp(ctx, params.Name)
+		deployed.Key, deployed.KeyIsNew = key, deployed.KeyIsNew || isNew
+		return err
+	}
 	if !params.Public { // before the app changes, so that it is never open
-		var err error
-		if deployed.Key, deployed.KeyIsNew, err = c.protectApp(ctx, params.Name); err != nil {
+		if err := protect(); err != nil {
 			return DeployedApp{}, err
 		}
 	}
@@ -229,6 +233,8 @@ func (c *K8sClient) DeployApp(ctx context.Context, out io.Writer, params AppPara
 		if err := c.openApp(ctx, params.Name); err != nil {
 			return DeployedApp{}, fmt.Errorf("app %s runs, but is not public, deploy it again: %w", params.Name, err)
 		}
+	} else if err := protect(); err != nil { // again, as an older deploy with --public may have just opened it
+		return DeployedApp{}, err
 	}
 
 	deployed.URL, _, _ = unstructured.NestedString(app.Object, "status", "url")

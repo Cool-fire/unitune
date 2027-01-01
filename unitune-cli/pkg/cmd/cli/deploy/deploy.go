@@ -139,6 +139,9 @@ func startApp(ctx context.Context, client *k8s.K8sClient, cfg awssdk.Config, app
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if errors.Is(err, errOpen) {
+			return fmt.Errorf("app %s runs, but %w: run `unitune configure`, then deploy it again", app.Name, err)
+		}
 		fmt.Printf("⚠️  The app is running, but its URL does not answer yet (%v). Try it again in a few minutes.\n", err)
 	}
 	fmt.Printf("✅ App deployed: %s\n", deployed.URL)
@@ -186,7 +189,13 @@ func printYAML(build k8s.BuildKitJobParams, app k8s.AppParams) error {
 	return nil
 }
 
-// waitForURL requests url until an answer comes back that is from the app. key is "" for a public app.
+var (
+	errRefused = errors.New("the cluster does not know yet who may use the app")
+	errOpen    = errors.New("it also answers requests without its key")
+)
+
+// waitForURL requests url until an answer comes back that is from the app, and that only its key gets.
+// key is "" for a public app.
 func waitForURL(ctx context.Context, url, key string) error {
 	ctx, cancel := context.WithTimeout(ctx, urlTimeout)
 	defer cancel()
@@ -201,6 +210,14 @@ func waitForURL(ctx context.Context, url, key string) error {
 	var lastErr error
 	for {
 		err := requestURL(ctx, client, url, key)
+		if err == nil && key != "" {
+			// The settings of the cluster can say that it checks keys before it really does
+			if err = requestURL(ctx, client, url, ""); err == nil {
+				err = errOpen
+			} else if errors.Is(err, errRefused) {
+				err = nil
+			}
+		}
 		if err == nil {
 			return nil
 		}
@@ -234,7 +251,7 @@ func requestURL(ctx context.Context, client *http.Client, url, key string) error
 	case http.StatusUnauthorized:
 		// The checker, app-guard, learns of a change a moment later. A 401 without its header is the app's own.
 		if resp.Header.Get("WWW-Authenticate") == `Bearer realm="unitune"` {
-			return errors.New("the cluster does not know yet who may use the app")
+			return errRefused
 		}
 	}
 	return nil

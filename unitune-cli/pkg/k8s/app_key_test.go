@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ktesting "k8s.io/client-go/testing"
 
 	dynamicfake "k8s.io/client-go/dynamic/fake"
@@ -60,12 +61,14 @@ func TestDeployAppProtectsApp(t *testing.T) {
 		wantNew    bool // a new key
 		wantOpen   bool // afterwards
 		openDuring bool // when the cluster gets the new version
+		overlap    bool // an older deploy with --public opens the app in the meantime
 	}{
 		"new app":                           {wantNew: true},
 		"new app, fails":                    {wantNew: true, fails: true},
 		"new public app":                    {public: true, wantOpen: true},
 		"protected":                         {before: old},
 		"public to protected":               {before: public, wantNew: true},
+		"older public deploy gets ready":    {before: old, overlap: true},
 		"public to protected, had a key":    {before: both},
 		"public to protected, fails":        {before: both, fails: true},
 		"protected to public":               {before: old, public: true, wantOpen: true},
@@ -87,6 +90,9 @@ func TestDeployAppProtectsApp(t *testing.T) {
 				fakeApps.PrependReactor("patch", "services", func(ktesting.Action) (bool, runtime.Object, error) {
 					if key, open := access(t, client, "shop"); open != tc.openDuring || !tc.public && key == "" {
 						t.Errorf("when the app changes: key %q, public %v", key, open)
+					}
+					if tc.overlap {
+						client.openApp(t.Context(), "shop")
 					}
 					return true, app, nil
 				})
@@ -243,19 +249,21 @@ func TestPrepareAppOnClusterWithoutGuard(t *testing.T) {
 func TestDeleteKey(t *testing.T) {
 	for name, tc := range map[string]struct {
 		apps []runtime.Object
+		uid  types.UID // of the deleted app
 		want string
 	}{
-		"app is gone": {nil, ""},
-		"app is back": {[]runtime.Object{appWith("shop")}, "ut_old"},
+		"app is gone":         {nil, "1", ""},
+		"still being deleted": {[]runtime.Object{appWith("shop")}, "", ""},
+		"app is back":         {[]runtime.Object{appWith("shop")}, "1", "ut_old"},
 	} {
 		client, _ := newSecretClient([]runtime.Object{keySecretOf("shop", map[string][]byte{"key": []byte("ut_old")})}, tc.apps...)
-		err := client.DeleteKey(t.Context(), "shop")
+		err := client.DeleteKey(t.Context(), AppDeletion{App: AppInfo{Settings: AppParams{Name: "shop"}}, uid: tc.uid})
 		if key, _ := access(t, client, "shop"); key != tc.want || err != nil {
 			t.Errorf("%s: the key is %q, %v; want %q", name, key, err, tc.want)
 		}
 	}
 	client, _ := newSecretClient(nil)
-	if err := client.DeleteKey(t.Context(), "shop"); err != nil {
+	if err := client.DeleteKey(t.Context(), AppDeletion{App: AppInfo{Settings: AppParams{Name: "shop"}}}); err != nil {
 		t.Errorf("no key: %v", err)
 	}
 }
