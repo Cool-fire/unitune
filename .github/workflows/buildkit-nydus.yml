@@ -1,10 +1,17 @@
-name: Publish BuildKit with Nydus
+name: Publish images
 
 on:
   push:
     branches: [main]
     paths: [buildkit-nydus/**]
+  # Also works from a branch: gh workflow run buildkit-nydus.yml --ref BRANCH -f image=app-guard
   workflow_dispatch:
+    inputs:
+      image:
+        description: The folder of the image to publish, in the version that the branch uses
+        type: choice
+        options: [app-guard, buildkit-nydus]
+        required: true
 
 permissions:
   contents: read
@@ -24,11 +31,13 @@ jobs:
         run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
         env:
           TOKEN: ${{ github.token }}
-      - name: Build and publish the version that the CLI uses
+      - name: Build and publish the version in use
+        env:
+          IMAGE: ${{ inputs.image || 'buildkit-nydus' }}
         run: |
-          image=$(grep -o 'ghcr.io/[^{]*' unitune-cli/pkg/k8s/templates/buildkit_job.yaml)
+          image=$(grep -ohE "ghcr.io/[^/]+/$IMAGE:[A-Za-z0-9._-]+" unitune-cli/pkg/k8s/templates/buildkit_job.yaml unitune-infra/lib/constructs/k8s/app-guard.ts)
           if answer=$(docker buildx imagetools inspect "$image" 2>&1); then
-            echo "::error::$image is already published. Give it a new version in buildkit_job.yaml."
+            echo "::error::$image is already published. Give it a new version, see $IMAGE/Dockerfile."
             exit 1
           fi
           # GitHub may also answer "denied" when the package does not exist yet. That is no proof, so a person must decide.
@@ -39,5 +48,5 @@ jobs:
             echo "::error::Cannot tell if $image is already published. If this is its first version, start this workflow by hand."
             exit 1
           fi
-          docker build -t "$image" buildkit-nydus
+          docker build -t "$image" "$IMAGE"
           docker push "$image"

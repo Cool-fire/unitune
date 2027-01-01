@@ -25,6 +25,23 @@ jobs:
       - run: go test -race ./...
         working-directory: unitune-cli
 
+  app-guard:
+    name: App guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: app-guard
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: app-guard/go.mod
+          cache-dependency-path: app-guard/go.sum
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: docker build .
+
   infra:
     name: Infrastructure
     runs-on: ubuntu-latest

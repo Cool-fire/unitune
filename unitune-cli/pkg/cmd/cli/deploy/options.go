@@ -41,6 +41,7 @@ type AppSettings struct {
 	BuildContext string        `json:"build_context"`
 	Readiness    *corev1.Probe `json:"readiness"`
 	Secrets      []string      `json:"secrets"`
+	Public       bool          `json:"public"`
 }
 
 func (s *AppSettings) bindFlags(fs *pflag.FlagSet) {
@@ -55,6 +56,7 @@ func (s *AppSettings) bindFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&s.Dockerfile, "dockerfile", "", "Path to the Dockerfile (default: Dockerfile in the build context)")
 	fs.StringVar(&s.BuildContext, "build-context", ".", "Folder to build")
 	fs.StringArrayVar(&s.Secrets, "secret", nil, "`NAME` of a secret for the build and the app (repeatable)")
+	fs.BoolVar(&s.Public, "public", false, "Let anyone with the URL use the app, without a key")
 }
 
 // resolve applies the config file, fills in what was left out and checks the result.

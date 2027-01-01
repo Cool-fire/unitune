@@ -136,6 +136,16 @@ func TestResolve(t *testing.T) {
 	if err != nil || !slices.Equal(got.Secrets, []string{"three"}) {
 		t.Errorf("secrets in the config file: got %v, %v", got.Secrets, err)
 	}
+
+	files["public.yaml"] = "public: true"
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{{nil, false}, {[]string{"--public"}, true}, {[]string{"--config-file", "public.yaml"}, true}} {
+		if got, err := resolveIn(t, files, tc.args...); err != nil || got.Public != tc.want {
+			t.Errorf("%v: got public %v, %v", tc.args, got.Public, err)
+		}
+	}
 }
 
 func TestResolveRejects(t *testing.T) {

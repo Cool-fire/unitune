@@ -20,9 +20,9 @@ import (
 
 func TestPrint(t *testing.T) {
 	settings := k8s.AppParams{Name: "my-model", CPU: 3000, Memory: 12000, MaxScale: 3, Port: 8080, GPUs: 1, GPUType: "t4", Nydus: true, Secrets: []string{"hugging-face"}}
-	model := k8s.AppInfo{Status: "Running, update failed", URL: "http://my-model", Copies: 1, Serving: "my-model-00002", Newest: "my-model-00003",
+	model := k8s.AppInfo{Status: "Running, update failed", URL: "http://my-model", Copies: 1, Access: "key", Serving: "my-model-00002", Newest: "my-model-00003",
 		Problem: "the app stopped", Settings: settings, Running: settings}
-	site := k8s.AppInfo{Status: "Starting", Settings: k8s.AppParams{Name: "my-site"}, Running: settings, Problem: "downloading the image"}
+	site := k8s.AppInfo{Status: "Starting", Access: "public", Settings: k8s.AppParams{Name: "my-site"}, Running: settings, Problem: "downloading the image"}
 
 	var out strings.Builder
 	printList(&out, nil)
@@ -36,6 +36,7 @@ my-site   Starting                0       1 T4  -
 my-model
   Status:   Running, update failed
   URL:      http://my-model
+  Access:   key
   Serving:  my-model-00002
   Newest:   my-model-00003
   Problem:  the app stopped
@@ -49,6 +50,7 @@ The settings are those of the newest version.
 my-site
   Status:    Starting
   URL:       none yet
+  Access:    public
   Serving:   none
   Newest:    none yet
   Progress:  downloading the image
@@ -73,6 +75,7 @@ func TestDeleteApp(t *testing.T) {
 	}
 	containers := func(tag string) string { return `{"containers":[{"image":"` + registry + "/unitune:" + tag + `"}]}` }
 	const getApp, deleteAppRequest = "GET app", `DELETE app {"uid":"app-uid","resourceVersion":"7"}`
+	const deleteKey = "DELETE key"
 	ecrDelete := func(tag string) string {
 		return `{"imageIds":[{"imageTag":"` + tag + `"}],"repositoryName":"unitune"}`
 	}
@@ -85,13 +88,13 @@ func TestDeleteApp(t *testing.T) {
 		want        []string
 		wantErr     []string
 	}{
-		"yes":                 {want: []string{getApp, getApp, deleteAppRequest, "GET pods", ecrDelete(tag("v1"))}},
+		"yes":                 {want: []string{getApp, getApp, deleteAppRequest, deleteKey, "GET pods", ecrDelete(tag("v1"))}},
 		"no":                  {no: context.Canceled, want: []string{getApp}},
 		"no terminal":         {no: errors.New("use --yes"), want: []string{getApp}, wantErr: []string{"use --yes"}},
-		"image is taken over": {sharedLater: true, want: []string{getApp, getApp, deleteAppRequest, "GET pods"}},
-		"copies do not stop": {stuck: true, want: []string{getApp, getApp, deleteAppRequest, "GET pods"},
+		"image is taken over": {sharedLater: true, want: []string{getApp, getApp, deleteAppRequest, deleteKey, "GET pods"}},
+		"copies do not stop": {stuck: true, want: []string{getApp, getApp, deleteAppRequest, deleteKey, "GET pods"},
 			wantErr: []string{"app app is deleted", "still stopping: 1", "\n  unitune:" + tag("v1")}},
-		"ecr refuses": {denied: true, want: []string{getApp, getApp, deleteAppRequest, "GET pods", ecrDelete(tag("v1"))},
+		"ecr refuses": {denied: true, want: []string{getApp, getApp, deleteAppRequest, deleteKey, "GET pods", ecrDelete(tag("v1"))},
 			wantErr: []string{"AccessDenied", "\n  unitune:" + tag("v1")}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -122,7 +125,7 @@ func TestDeleteApp(t *testing.T) {
 						io.WriteString(w, `{}`)
 						return
 					}
-					if len(requests) == 3 {
+					if !slices.Contains(requests, "GET pods") {
 						requests = append(requests, "GET pods")
 					}
 					if tc.stuck {
@@ -130,6 +133,14 @@ func TestDeleteApp(t *testing.T) {
 						return
 					}
 					io.WriteString(w, `{}`)
+				case strings.HasSuffix(r.URL.Path, "/secrets/app-key-app"):
+					if r.Method == http.MethodDelete {
+						requests = append(requests, deleteKey)
+					}
+					io.WriteString(w, `{"metadata":{"name":"app-key-app","labels":{"unitune/app-key":"app"}}}`)
+				case deleted && strings.HasSuffix(r.URL.Path, "/services/app"):
+					w.WriteHeader(http.StatusNotFound)
+					io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}`)
 				case r.Method == http.MethodDelete:
 					var options struct{ Preconditions json.RawMessage }
 					json.Unmarshal(body, &options)
@@ -175,5 +186,36 @@ func TestDeleteApp(t *testing.T) {
 				t.Errorf("got requests:\n%s\nwant:\n%s", strings.Join(requests, "\n"), strings.Join(tc.want, "\n"))
 			}
 		})
+	}
+}
+
+func TestPrintKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "/secrets"):
+			io.WriteString(w, `{"metadata":{"name":"app-key-app","labels":{"unitune/app-key":"app"}},"data":{"key":"dXRfb2xk"}}`)
+		case strings.Contains(r.URL.Path, "/knativeservings/"):
+			io.WriteString(w, `{"apiVersion":"operator.knative.dev/v1beta1","kind":"KnativeServing","spec":{"config":{"kourier":{"extauthz-host":"guard:80"}}}}`)
+		case strings.HasSuffix(r.URL.Path, "/pods"):
+			io.WriteString(w, `{}`)
+		default:
+			io.WriteString(w, `{"apiVersion":"serving.knative.dev/v1","kind":"Service","metadata":{"name":"app"}}`)
+		}
+	}))
+	defer server.Close()
+	client, err := k8s.NewK8sClient(&rest.Config{Host: server.URL}, k8s.BuildNamespace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, replace := range []bool{false, true} {
+		var out, messages strings.Builder
+		if err := printKey(t.Context(), client, "app", replace, &out, &messages); err != nil {
+			t.Fatal(err)
+		}
+		key, rest, _ := strings.Cut(out.String(), "\n")
+		if !strings.HasPrefix(key, "ut_") || rest != "" || (key == "ut_old") == replace || strings.Contains(messages.String(), key) || (messages.Len() > 0) != replace {
+			t.Errorf("replace %v: got %q and the messages %q", replace, out.String(), messages.String())
+		}
 	}
 }

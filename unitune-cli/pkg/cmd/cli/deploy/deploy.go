@@ -2,7 +2,9 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -92,6 +94,7 @@ func (o *DeployOptions) Run(cmd *cobra.Command, args []string) error {
 		Port:        o.App.Port,
 		Readiness:   o.App.Readiness,
 		Secrets:     o.App.Secrets,
+		Public:      o.App.Public,
 	}
 
 	if o.DryRun {
@@ -132,14 +135,20 @@ func startApp(ctx context.Context, client *k8s.K8sClient, cfg awssdk.Config, app
 	if err != nil {
 		return err
 	}
-	if err := waitForURL(ctx, deployed.URL); err != nil {
+	if err := waitForURL(ctx, deployed.URL, deployed.Key); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if errors.Is(err, errOpen) {
+			return fmt.Errorf("app %s runs, but %w: run `unitune configure`, then deploy it again", app.Name, err)
+		}
 		fmt.Printf("⚠️  The app is running, but its URL does not answer yet (%v). Try it again in a few minutes.\n", err)
+		if deployed.Key != "" {
+			fmt.Println("   So it is not checked yet that the app refuses requests without its key.")
+		}
 	}
 	fmt.Printf("✅ App deployed: %s\n", deployed.URL)
-	fmt.Println("   Anyone with this URL can use the app, over plain HTTP.")
+	printAccess(os.Stdout, app.Name, deployed)
 
 	tags, err := client.OldImages(ctx, app, deployed)
 	deleted := 0
@@ -152,6 +161,19 @@ func startApp(ctx context.Context, client *k8s.K8sClient, cfg awssdk.Config, app
 		fmt.Printf("🧹 Deleted old images of the app: %d\n", deleted)
 	}
 	return nil
+}
+
+// printAccess says who can use the app, and shows the key if this deploy made it
+func printAccess(out io.Writer, name string, deployed k8s.DeployedApp) {
+	if deployed.Key == "" {
+		fmt.Fprintln(out, "   Anyone with this URL can use the app, over plain HTTP.")
+		return
+	}
+	if deployed.KeyIsNew {
+		fmt.Fprintf(out, "🔑 Key: %s   (show it again: unitune deployment key %s)\n", deployed.Key, name)
+	}
+	fmt.Fprintln(out, "   The app only answers requests with its key. Until there is HTTPS, others can read the key on its way.")
+	fmt.Fprintf(out, "   Try it: curl -H \"Authorization: Bearer $(unitune deployment key %s)\" %s\n", name, deployed.URL)
 }
 
 // printYAML prints what a deploy would create, for dry-run mode
@@ -170,8 +192,14 @@ func printYAML(build k8s.BuildKitJobParams, app k8s.AppParams) error {
 	return nil
 }
 
-// waitForURL requests url until something other than a gateway error comes back
-func waitForURL(ctx context.Context, url string) error {
+var (
+	errRefused = errors.New("the cluster does not know yet who may use the app")
+	errOpen    = errors.New("it also answers requests without its key")
+)
+
+// waitForURL requests url until an answer comes back that is from the app, and that only its key gets.
+// key is "" for a public app.
+func waitForURL(ctx context.Context, url, key string) error {
 	ctx, cancel := context.WithTimeout(ctx, urlTimeout)
 	defer cancel()
 	ticker := time.NewTicker(urlCheckInterval)
@@ -184,11 +212,20 @@ func waitForURL(ctx context.Context, url string) error {
 	}
 	var lastErr error
 	for {
-		err := requestURL(ctx, client, url)
+		err := requestURL(ctx, client, url, key)
+		if err == nil && key != "" {
+			// The settings of the cluster can say that it checks keys before it really does
+			if err = requestURL(ctx, client, url, ""); err == nil {
+				err = errOpen
+			} else if errors.Is(err, errRefused) {
+				err = nil
+			}
+		}
 		if err == nil {
 			return nil
 		}
-		if lastErr == nil || ctx.Err() == nil { // running out of time says less than the error before it
+		// Running out of time says less than the error before it, and nothing matters more than an open app
+		if lastErr == nil || ctx.Err() == nil && !errors.Is(lastErr, errOpen) {
 			lastErr = err
 		}
 		select {
@@ -199,10 +236,13 @@ func waitForURL(ctx context.Context, url string) error {
 	}
 }
 
-func requestURL(ctx context.Context, client *http.Client, url string) error {
+func requestURL(ctx context.Context, client *http.Client, url, key string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
+	}
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -212,6 +252,11 @@ func requestURL(ctx context.Context, client *http.Client, url string) error {
 	switch resp.StatusCode {
 	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return fmt.Errorf("got %s", resp.Status)
+	case http.StatusUnauthorized:
+		// The checker, app-guard, learns of a change a moment later. A 401 without its header is the app's own.
+		if resp.Header.Get("WWW-Authenticate") == `Bearer realm="unitune"` {
+			return errRefused
+		}
 	}
 	return nil
 }
@@ -248,7 +293,7 @@ func AddCommand() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "deploy",
 		Short: "Build a container image and run it as an app with a public URL",
-		Long:  "Build a container image with BuildKit on EKS, run it with Knative and print its public URL.\nThe app gets more copies as traffic grows and stops when it is idle.",
+		Long:  "Build a container image with BuildKit on EKS, run it with Knative and print its public URL.\nThe app gets more copies as traffic grows and stops when it is idle.\nIt only answers requests with its key, which the first deploy prints, unless you add --public.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return o.Run(cmd, args)
 		},

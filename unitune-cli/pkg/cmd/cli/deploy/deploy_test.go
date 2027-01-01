@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Cool-fire/unitune/pkg/k8s"
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
@@ -22,12 +24,63 @@ func TestWaitForURL(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		if r.Header.Get("Authorization") != "Bearer ut_key" || requests == 2 { // the checker learns of the key a moment later
+			w.Header().Set("WWW-Authenticate", `Bearer realm="unitune"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		http.Redirect(w, r, "http://127.0.0.1:1/elsewhere", http.StatusFound)
 	}))
 	defer server.Close()
 
-	if err := waitForURL(t.Context(), server.URL); err != nil || requests != 2 {
-		t.Errorf("got %v after %d requests, want an answer after 2", err, requests)
+	if err := waitForURL(t.Context(), server.URL, "ut_key"); err != nil || requests != 4 { // the last one without the key
+		t.Errorf("got %v after %d requests, want an answer after 4", err, requests)
+	}
+}
+
+func TestWaitForURLNoticesAnOpenApp(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests++; requests > 2 { // a later problem must not hide it
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := waitForURL(ctx, server.URL, "ut_key"); !errors.Is(err, errOpen) {
+		t.Errorf("got %v, want %v", err, errOpen)
+	}
+}
+
+func TestWaitForURLAcceptsTheAppsOwn401(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", "Basic")
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := waitForURL(ctx, server.URL, ""); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestPrintAccess(t *testing.T) {
+	for name, tc := range map[string]struct {
+		deployed k8s.DeployedApp
+		showsKey bool
+		want     string
+	}{
+		"new key": {k8s.DeployedApp{Key: "ut_key", KeyIsNew: true}, true, "unitune deployment key shop"},
+		"old key": {k8s.DeployedApp{Key: "ut_key"}, false, "unitune deployment key shop"},
+		"public":  {k8s.DeployedApp{}, false, "Anyone with this URL"},
+	} {
+		var out strings.Builder
+		printAccess(&out, "shop", tc.deployed)
+		if strings.Contains(out.String(), "ut_key") != tc.showsKey || !strings.Contains(out.String(), tc.want) {
+			t.Errorf("%s: got %s", name, out.String())
+		}
 	}
 }
 
@@ -69,6 +122,11 @@ func TestStartAppDeletesOldImages(t *testing.T) {
 						return
 					}
 					io.WriteString(w, `{}`)
+				case r.URL.Path == "/" && r.Header.Get("Authorization") == "": // the app itself, without its key
+					w.Header().Set("WWW-Authenticate", `Bearer realm="unitune"`)
+					w.WriteHeader(http.StatusUnauthorized)
+				case strings.HasSuffix(r.URL.Path, "/secrets/app-key-app"):
+					io.WriteString(w, `{"metadata":{"name":"app-key-app","labels":{"unitune/app-key":"app"}},"data":{"key":"dXQ="}}`)
 				case r.Method == http.MethodPatch:
 					io.WriteString(w, service("app-2"))
 				case strings.HasSuffix(r.URL.Path, "/services/app") && tc.works:

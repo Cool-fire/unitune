@@ -156,11 +156,7 @@ func TestPrepareGPUAppOnOldCluster(t *testing.T) {
 }
 
 func testPrepareGPUAppOnOldCluster(t *testing.T, field string) {
-	serving := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "operator.knative.dev/v1beta1", "kind": "KnativeServing",
-		"metadata": map[string]any{"name": knativeNamespace, "namespace": knativeNamespace},
-		"spec":     map[string]any{"config": map[string]any{"domain": map[string]any{"example.com": ""}}},
-	}}
+	serving := servingWith(true)
 	dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), serving)
 	dynamicClient.PrependReactor("patch", "namespaces", func(ktesting.Action) (bool, runtime.Object, error) { return true, serving, nil })
 	dynamicClient.PrependReactor("patch", "services", func(ktesting.Action) (bool, runtime.Object, error) {
@@ -168,7 +164,7 @@ func testPrepareGPUAppOnOldCluster(t *testing.T, field string) {
 	})
 	params := testApp
 	params.GPUs, params.GPUType = 1, "t4"
-	if err := (&K8sClient{dynamic: dynamicClient}).PrepareApp(t.Context(), io.Discard, params); err == nil || !strings.Contains(err.Error(), "unitune configure") {
+	if err := (&K8sClient{clientset: fake.NewSimpleClientset(), dynamic: dynamicClient}).PrepareApp(t.Context(), io.Discard, params); err == nil || !strings.Contains(err.Error(), "unitune configure") {
 		t.Errorf("%s: got %v", field, err)
 	}
 }
